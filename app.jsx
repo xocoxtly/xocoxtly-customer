@@ -1,0 +1,881 @@
+/* ════════════════════════════════════════════════════════════════════
+   Xocoxtly Pedidos — app de clientes (PWA)
+   ─────────────────────────────────────────────────────────────────────
+   Flujo:
+     1. El cliente arma su pedido con el MENU real del POS (menu.data.js).
+     2. Al enviarlo se crea un documento en `online_orders` (status 'pending').
+     3. El asesor lo ve en la bandeja "Pedidos en línea" del POS, lo acepta
+        (tiempo estimado + costo de envío) y el POS crea la orden normal en
+        `orders` / `order_items` directo a cocina.
+     4. El POS refleja en `online_orders.status` el avance real
+        (cocina → listo → repartidor → entregado) y aquí se ve en vivo.
+   Disponibilidad (agotados, horario, recibiendo pedidos) vive en
+   `config/online_store` y la controla el POS.
+
+   Modo demostración: abre la app con ?demo para probarla sin Firebase;
+   el avance del pedido se simula solo.
+   ════════════════════════════════════════════════════════════════════ */
+import { MENU, MENU_VERSION } from './menu.data.js';
+
+const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+const APP_VERSION = '1.0.0';
+
+/* Misma configuración pública del proyecto de Firebase del POS. */
+const FB_CFG = {
+  apiKey:            "AIzaSyCoTAuXsiG6s2-SlzuzXaG40KePVGLto70",
+  authDomain:        "xocoxtly-pos-00.firebaseapp.com",
+  projectId:         "xocoxtly-pos-00",
+  storageBucket:     "xocoxtly-pos-00.firebasestorage.app",
+  messagingSenderId: "137755414450",
+  appId:             "1:137755414450:web:72d22d78bc9d9e09e25eab"
+};
+
+const ORDERS_COL  = 'online_orders';
+const CONFIG_COL  = 'config';
+const CONFIG_DOC  = 'online_store';
+const IVA_RATE    = 0.16;
+const LOGO_URL    = '/logo_oficial.jpeg';
+const MAX_TRACKED = 12;            // pedidos propios que se siguen en vivo
+const DEFAULT_CFG = {
+  // TEMPORAL PRUEBAS: horario 00:00–23:59. Regresar a '08:00' / '16:00' antes de publicar.
+  acceptingOrders: true, opensAt: '00:00', closesAt: '23:59',
+  whatsapp: '', transferInfo: '', notice: '', soldOut: [],
+};
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+/* ═══ Utilidades ═══════════════════════════════════════════════════════ */
+const money = n => { n = +n || 0; const c = Math.round(Math.abs(n) * 100) % 100;
+  return '$' + n.toLocaleString('es-MX', { minimumFractionDigits: c ? 2 : 0, maximumFractionDigits: 2 }); };
+const round2 = n => Math.round(n * 100) / 100;
+const normTxt = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const toMin = hhmm => { const [h, m] = String(hhmm || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const minToHHMM = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const fmt12 = hhmm => { if (!hhmm) return ''; const [h, m] = hhmm.split(':').map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m || 0).padStart(2, '0')} ${h >= 12 ? 'pm' : 'am'}`; };
+const toDate = t => !t ? null : (t.toDate ? t.toDate() : (t instanceof Date ? t : new Date(t)));
+const timeOf = t => { const d = toDate(t); return d ? d.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }) : ''; };
+const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const daysLabel = days => 'Solo ' + days.map(d => DAY_NAMES[d]).join(' y ');
+const onlyDigits = s => String(s || '').replace(/\D/g, '');
+const waLink = (num, text) => {
+  let n = onlyDigits(num); if (n.length === 10) n = '52' + n;
+  return `https://wa.me/${n}?text=${encodeURIComponent(text)}`;
+};
+const genCode = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = '';
+  for (let i = 0; i < 4; i++) s += A[Math.floor(Math.random() * A.length)]; return s; };
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+/* ═══ Menú ═════════════════════════════════════════════════════════════ */
+const ITEM_BY_ID = {};
+MENU.forEach(c => c.items.forEach(i => { ITEM_BY_ID[i.id] = { ...i, cat: c }; }));
+
+// ¿Se puede pedir hoy? Devuelve también la etiqueta a mostrar.
+function itemState(it, cfg, today) {
+  if ((cfg.soldOut || []).includes(it.id)) return { ok: false, tag: 'Agotado hoy', cls: 'red' };
+  if (it.days && !it.days.includes(today)) return { ok: false, tag: daysLabel(it.days), cls: 'amber' };
+  if (!(it.p > 0)) return { ok: false, inquire: true, tag: 'Precio a consultar', cls: 'amber' };
+  return { ok: true, tag: it.days ? daysLabel(it.days) : null, cls: 'green' };
+}
+
+function isStoreOpen(cfg) {
+  if (!cfg.acceptingOrders) return false;
+  const m = nowMin();
+  return m >= toMin(cfg.opensAt) && m < toMin(cfg.closesAt);
+}
+
+/* ═══ Estados del pedido (los escribe el POS) ═══════════════════════════ */
+const ACTIVE_STATUSES = ['pending', 'accepting', 'accepted', 'preparing', 'ready', 'on_the_way', 'arrived'];
+const STEP_IDX = { pending: 0, accepting: 0, accepted: 1, preparing: 2, ready: 3, on_the_way: 3, arrived: 3, delivered: 4 };
+function statusLabel(o) {
+  switch (o.status) {
+    case 'pending': case 'accepting': return 'Por confirmar';
+    case 'accepted':   return 'Confirmado';
+    case 'preparing':  return 'En preparación';
+    case 'ready':      return o.type === 'pickup' ? 'Listo para recoger' : 'Listo, sale pronto';
+    case 'on_the_way': return 'En camino';
+    case 'arrived':    return 'Llegó tu pedido';
+    case 'delivered':  return 'Entregado';
+    case 'rejected':   return 'No aceptado';
+    case 'cancelled':  return 'Cancelado';
+    default:           return o.status;
+  }
+}
+function headline(o) {
+  switch (o.status) {
+    case 'pending': case 'accepting':
+      return o._pending ? 'Enviando tu pedido…' : 'Esperando confirmación del restaurante';
+    case 'accepted':   return '¡Pedido confirmado!';
+    case 'preparing':  return 'Estamos preparando tu pedido';
+    case 'ready':      return o.type === 'pickup' ? '¡Tu pedido está listo! Pasa por él' : 'Tu pedido está listo y sale pronto';
+    case 'on_the_way': return 'Tu pedido va en camino 🛵';
+    case 'arrived':    return 'Tu repartidor llegó';
+    case 'delivered':  return '¡Buen provecho! 🌱';
+    case 'rejected':   return 'No pudimos tomar tu pedido';
+    case 'cancelled':  return 'Tu pedido fue cancelado';
+    default:           return statusLabel(o);
+  }
+}
+// Totales: antes de aceptar, el envío está por confirmar; después se usan los del POS.
+function orderTotals(o) {
+  const sub = o.finalSubtotal != null ? o.finalSubtotal : o.subtotal || 0;
+  const env = o.deliveryCost != null ? o.deliveryCost : (o.type === 'pickup' ? 0 : null);
+  const iva = (o.ivaApplied != null ? o.ivaApplied : o.invoice) ? round2((sub + (env || 0)) * IVA_RATE) : 0;
+  return { sub, env, iva, total: round2(sub + (env || 0) + iva) };
+}
+
+/* ═══ Datos: Firebase o demostración ══════════════════════════════════ */
+function makeFirebaseApi() {
+  if (!firebase.apps.length) firebase.initializeApp(FB_CFG);
+  const db = firebase.firestore();
+  const ts = () => firebase.firestore.FieldValue.serverTimestamp();
+  return {
+    demo: false,
+    watchConfig(cb) {
+      return db.collection(CONFIG_COL).doc(CONFIG_DOC).onSnapshot(
+        s => cb({ ...DEFAULT_CFG, ...(s.exists ? s.data() : {}) }),
+        e => { console.warn('[Xocoxtly] config:', e.message); cb({ ...DEFAULT_CFG, _error: true }); });
+    },
+    // Devuelve el id de inmediato: el pedido se sigue aunque la red tarde en confirmar.
+    createOrder(data) {
+      const ref = db.collection(ORDERS_COL).doc();
+      const done = ref.set({ ...data, createdAt: ts(), updatedAt: ts() });
+      return { id: ref.id, done };
+    },
+    watchOrder(id, cb) {
+      return db.collection(ORDERS_COL).doc(id).onSnapshot(
+        s => cb(s.exists ? { id: s.id, ...s.data({ serverTimestamps: 'estimate' }), _pending: s.metadata.hasPendingWrites } : null),
+        e => { console.warn('[Xocoxtly] pedido:', e.message); cb(null); });
+    },
+  };
+}
+
+function makeDemoApi() {
+  const orders = {}, subs = {};
+  const cfg = { ...DEFAULT_CFG, opensAt: '00:00', closesAt: '23:59', whatsapp: '',
+    transferInfo: 'Banco de ejemplo · CLABE 000 000 00000000000 0 · A nombre de Xocoxtly',
+    notice: '', soldOut: ['ju07', 'ju08'] };
+  let seq = 41;
+  const emit = id => (subs[id] || new Set()).forEach(f => f(orders[id] ? { ...orders[id] } : null));
+  const patch = (id, p) => { orders[id] = { ...orders[id], ...p, updatedAt: new Date() }; emit(id); };
+  return {
+    demo: true,
+    watchConfig(cb) { cb(cfg); return () => {}; },
+    createOrder(data) {
+      const id = 'demo-' + Date.now();
+      orders[id] = { id, ...data, createdAt: new Date(), updatedAt: new Date() };
+      const del = data.type === 'delivery';
+      const env = del ? 30 : 0, sub = data.subtotal;
+      const iva = data.invoice ? round2((sub + env) * IVA_RATE) : 0;
+      const plan = [
+        [4000, { status: 'accepted', orderNumber: String(seq++).padStart(3, '0'), deliveryCost: env,
+                 ivaApplied: !!data.invoice, finalSubtotal: sub, finalTotal: round2(sub + env + iva) }],
+        [6000, { status: 'preparing' }],
+        [7000, { status: 'ready' }],
+        ...(del ? [[5000, { status: 'on_the_way' }]] : []),
+        [6000, { status: 'delivered', active: false }],
+      ];
+      let t = 0; plan.forEach(([ms, p]) => { t += ms; setTimeout(() => patch(id, p), t); });
+      return { id, done: Promise.resolve() };
+    },
+    watchOrder(id, cb) {
+      (subs[id] || (subs[id] = new Set())).add(cb);
+      cb(orders[id] ? { ...orders[id] } : null);
+      return () => subs[id].delete(cb);
+    },
+  };
+}
+
+let api = null, apiError = null;
+try {
+  if (DEMO) api = makeDemoApi();
+  else if (typeof firebase === 'undefined') apiError = 'No se pudo cargar la conexión con el restaurante.';
+  else api = makeFirebaseApi();
+} catch (e) { apiError = e.message; }
+
+/* ═══ Hooks ═══════════════════════════════════════════════════════════ */
+function useMinuteTick() {
+  const [, set] = useState(0);
+  useEffect(() => { const t = setInterval(() => set(x => x + 1), 30000); return () => clearInterval(t); }, []);
+}
+
+function useStored(key, initial, persist = true) {
+  const [v, setV] = useState(() => persist ? ls.get(key, initial) : initial);
+  useEffect(() => { if (persist) ls.set(key, v); }, [key, v, persist]);
+  return [v, setV];
+}
+
+// Sigue en vivo los pedidos de este dispositivo y avisa cuando cambian de estado.
+function useMyOrders(ids, onChange) {
+  const [map, setMap] = useState({});
+  const prev = useRef({});
+  const cbRef = useRef(onChange); cbRef.current = onChange;
+  const key = ids.slice(0, MAX_TRACKED).join('|');
+  useEffect(() => {
+    if (!api) return;
+    const unsubs = ids.slice(0, MAX_TRACKED).map(id => api.watchOrder(id, doc => {
+      setMap(m => ({ ...m, [id]: doc }));
+      if (!doc) return;
+      const before = prev.current[id];
+      prev.current[id] = doc.status;
+      if (before && before !== doc.status) cbRef.current(doc);
+    }));
+    return () => unsubs.forEach(u => { try { u(); } catch {} });
+  }, [key]);
+  return map;
+}
+
+/* ═══ Avisos ══════════════════════════════════════════════════════════ */
+function notifyStatus(o) {
+  const title = `Xocoxtly · ${statusLabel(o)}`;
+  const body = `${headline(o)} (pedido ${o.code})`;
+  try { if (navigator.vibrate) navigator.vibrate([200, 80, 200]); } catch {}
+  if (document.visibilityState === 'visible') return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const opts = { body, icon: '/icon-192.png', badge: '/icon-192.png', tag: 'xo-' + o.id, renotify: true,
+                 data: { url: `${location.origin}/#/pedido/${o.id}` } };
+  const reg = window.__swReg;
+  if (reg && reg.showNotification) reg.showNotification(title, opts).catch(() => {});
+  else { try { new Notification(title, opts); } catch {} }
+}
+
+/* ═══ Componentes pequeños ═════════════════════════════════════════════ */
+function Toast({ msg }) {
+  return <div className={'toast' + (msg ? ' show' : '')}>{msg}</div>;
+}
+
+function Overlay({ onClose, children }) {
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = prevOverflow; };
+  }, []);
+  return (
+    <div className="overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="sheet"><div className="grab" />{children}</div>
+    </div>
+  );
+}
+
+function Qty({ value, onChange, min = 1, small }) {
+  return (
+    <div className={'qty' + (small ? ' sm' : '')}>
+      <button aria-label="Menos" onClick={() => onChange(Math.max(min, value - 1))}>−</button>
+      <b>{value}</b>
+      <button aria-label="Más" onClick={() => onChange(Math.min(30, value + 1))}>+</button>
+    </div>
+  );
+}
+
+function Totals({ sub, env, iva, total, type, pendingEnv }) {
+  return (
+    <div className="sum">
+      <div><span>Subtotal</span><span>{money(sub)}</span></div>
+      {type === 'delivery' && (
+        <div><span>Envío</span><span>{env == null || pendingEnv ? <span className="muted">Lo confirma el restaurante</span> : money(env)}</span></div>
+      )}
+      {iva > 0 && <div><span>IVA 16% (factura)</span><span>{money(iva)}</span></div>}
+      <div className="grand"><span>Total{type === 'delivery' && (env == null || pendingEnv) ? ' sin envío' : ''}</span><span>{money(total)}</span></div>
+    </div>
+  );
+}
+
+/* ═══ Menú ════════════════════════════════════════════════════════════ */
+function MenuView({ cfg, open, mode, setMode, onPick, today }) {
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState('all');
+  const words = normTxt(q).split(/\s+/).filter(Boolean);
+
+  const groups = useMemo(() => {
+    const match = (it, c) => {
+      if (!words.length) return true;
+      const hay = normTxt(`${it.title} ${it.desc || ''} ${it.sub || ''} ${c.name}`);
+      return words.every(w => hay.includes(w));
+    };
+    return MENU
+      .filter(c => words.length || cat === 'all' || c.id === cat)
+      .map(c => ({ c, items: c.items.filter(it => match(it, c)) }))
+      .filter(g => g.items.length);
+  }, [q, cat]);
+  const total = groups.reduce((s, g) => s + g.items.length, 0);
+
+  return (
+    <>
+      {cfg.notice && <div className="notice info">📣 {cfg.notice}</div>}
+      {!open && (
+        <div className="notice warn">
+          {cfg.acceptingOrders
+            ? <>Por ahora no estamos recibiendo pedidos. Horario: {fmt12(cfg.opensAt)} a {fmt12(cfg.closesAt)}. Puedes ver el menú y armar tu pedido.</>
+            : <>Por el momento no estamos recibiendo pedidos en línea. Puedes ver el menú.</>}
+        </div>
+      )}
+      <div className="seg">
+        <button className={mode === 'delivery' ? 'on' : ''} onClick={() => setMode('delivery')}>🛵 A domicilio</button>
+        <button className={mode === 'pickup' ? 'on' : ''} onClick={() => setMode('pickup')}>🛍️ Para recoger</button>
+      </div>
+      <div className="sticky-tools">
+        <div className="search">
+          <span>🔍</span>
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar: chilaquiles, jugo verde, torta…" enterKeyHint="search" />
+        </div>
+        {!words.length && (
+          <div className="chips">
+            <button className={'chip' + (cat === 'all' ? ' on' : '')} onClick={() => setCat('all')}>Todo</button>
+            {MENU.map(c => (
+              <button key={c.id} className={'chip' + (cat === c.id ? ' on' : '')} onClick={() => { setCat(c.id); window.scrollTo({ top: 0 }); }}>
+                {c.e} {c.name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {words.length > 0 && <p className="muted" style={{ fontSize: 13, margin: '8px 2px 0' }}>{total} resultado{total === 1 ? '' : 's'}</p>}
+      {groups.length === 0 && <div className="empty"><div className="e">🔎</div>No encontramos “{q}”. Prueba con otra palabra.</div>}
+
+      {groups.map(({ c, items }) => {
+        let lastSub = null;
+        return (
+          <section key={c.id}>
+            <h2 className="cat-h"><span>{c.e}</span>{c.name}</h2>
+            <div className="list">
+              {items.map(it => {
+                const st = itemState(it, cfg, today);
+                const showSub = it.sub && it.sub !== lastSub; lastSub = it.sub || lastSub;
+                return (
+                  <React.Fragment key={it.id}>
+                    {showSub && <div className="sub-h">{it.sub}</div>}
+                    <button className={'item' + (st.ok || st.inquire ? '' : ' off')} onClick={() => onPick(it.id)}>
+                      <div className="thumb">{c.e}</div>
+                      <div className="info">
+                        <b>{it.title}</b>
+                        {it.desc && <small>{it.desc}</small>}
+                        <div className="row">
+                          {it.p > 0 && <span className="price">{money(it.p)}</span>}
+                          {st.tag && <span className={'tag ' + st.cls}>{st.tag}</span>}
+                        </div>
+                      </div>
+                      {st.ok ? <span className="plus">+</span> : st.inquire ? <span className="inq">Consultar</span> : null}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
+      <p className="foot">Xocoxtly · Sabor, Tradición y Calidad</p>
+    </>
+  );
+}
+
+function ItemSheet({ it, cfg, today, onAdd, onClose }) {
+  const [qty, setQty] = useState(1);
+  const [note, setNote] = useState('');
+  const st = itemState(it, cfg, today);
+  const choice = /elige|verdes o rojos|al gusto|1 ingrediente|2 ingredientes|3 ingredientes| o /i.test(`${it.title} ${it.desc || ''} ${it.sub || ''}`);
+  return (
+    <Overlay onClose={onClose}>
+      <div className="hero">{it.cat.e}</div>
+      <h3>{it.title}</h3>
+      {it.desc && <p className="muted" style={{ marginTop: 4, fontSize: 14.5, lineHeight: 1.45 }}>{it.desc}</p>}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
+        {it.p > 0 && <span className="price" style={{ fontSize: 18 }}>{money(it.p)}</span>}
+        {st.tag && <span className={'tag ' + st.cls}>{st.tag}</span>}
+      </div>
+      {st.ok ? (
+        <>
+          <label className="lbl">{choice ? 'Tu elección e indicaciones' : 'Indicaciones para cocina'} <em>(opcional)</em></label>
+          <textarea rows={2} value={note} onChange={e => setNote(e.target.value)} maxLength={160}
+            placeholder={choice ? 'Ej. verdes, con pollo, aderezo de mango' : 'Ej. sin cebolla, salsa aparte'} />
+          <div className="actions">
+            <Qty value={qty} onChange={setQty} />
+            <button className="btn" onClick={() => onAdd(it, qty, note.trim())}>Agregar · {money(it.p * qty)}</button>
+          </div>
+        </>
+      ) : st.inquire ? (
+        <>
+          <p className="hint" style={{ fontSize: 14 }}>El precio de este platillo cambia según el día. Pregúntanos antes de pedirlo.</p>
+          {cfg.whatsapp
+            ? <a className="btn block" style={{ textAlign: 'center', textDecoration: 'none' }} target="_blank" rel="noopener"
+                href={waLink(cfg.whatsapp, `Hola, ¿cuál es el precio de hoy de ${it.title}?`)}>Preguntar por WhatsApp</a>
+            : <p className="hint">También puedes escribirlo en las notas de tu pedido y te confirmamos.</p>}
+        </>
+      ) : (
+        <p className="hint" style={{ fontSize: 14, marginTop: 12 }}>
+          {st.tag === 'Agotado hoy' ? 'Se nos terminó por hoy. ¡Vuelve pronto!' : `Este platillo se prepara ${st.tag.replace('Solo ', 'solo los ')}.`}
+        </p>
+      )}
+    </Overlay>
+  );
+}
+
+function CartSheet({ cart, setCart, mode, open, onCheckout, onClose }) {
+  const sub = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const setQty = (i, q) => setCart(c => q <= 0 ? c.filter((_, j) => j !== i) : c.map((l, j) => j === i ? { ...l, qty: q } : l));
+  useEffect(() => { if (!cart.length) onClose(); }, [cart.length]);
+  return (
+    <Overlay onClose={onClose}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <h3>Tu pedido</h3>
+        <span className="muted" style={{ fontSize: 13.5 }}>{mode === 'delivery' ? '🛵 A domicilio' : '🛍️ Para recoger'}</span>
+      </div>
+      {cart.map((l, i) => (
+        <div className="line" key={l.key}>
+          <div className="t">
+            <b>{l.title}</b>
+            {l.note && <i>“{l.note}”</i>}
+            <small>{money(l.price)} c/u</small>
+          </div>
+          <Qty small value={l.qty} min={0} onChange={q => setQty(i, q)} />
+        </div>
+      ))}
+      <Totals sub={sub} env={mode === 'pickup' ? 0 : null} iva={0} total={sub} type={mode} />
+      <p className="hint">Si necesitas factura, se agrega IVA (16%). Lo eliges en el siguiente paso.</p>
+      <button className="btn block" disabled={!open} onClick={onCheckout}>{open ? 'Continuar' : 'Ahora estamos cerrados'}</button>
+      <button className="link" style={{ width: '100%', marginTop: 6 }} onClick={onClose}>Seguir agregando</button>
+    </Overlay>
+  );
+}
+
+/* ═══ Checkout ═══════════════════════════════════════════════════════ */
+function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmit, sending }) {
+  const [f, setF] = useState(() => ({
+    name: profile.name || '', phone: profile.phone || '', address: profile.address || '', addressRef: profile.addressRef || '',
+    when: 'asap', time: '', pay: 'efectivo', cash: '', invoice: false, note: '',
+  }));
+  const [err, setErr] = useState({});
+  const set = (k, v) => { setF(x => ({ ...x, [k]: v })); if (err[k]) setErr(e => { const n = { ...e }; delete n[k]; return n; }); };
+  const del = mode === 'delivery';
+  const sub = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const iva = f.invoice ? round2(sub * IVA_RATE) : 0;           // sobre productos; el envío se suma al confirmar
+  const total = round2(sub + iva);
+  const minTime = minToHHMM(Math.max(toMin(cfg.opensAt), nowMin() + 30));
+
+  const validate = () => {
+    const e = {};
+    if (f.name.trim().length < 2) e.name = 'Escribe tu nombre.';
+    if (onlyDigits(f.phone).length !== 10) e.phone = 'El teléfono debe tener 10 dígitos.';
+    if (del && f.address.trim().length < 6) e.address = 'Escribe calle, número y colonia.';
+    if (f.when === 'later') {
+      if (!f.time) e.time = 'Elige la hora.';
+      else if (toMin(f.time) < toMin(minTime) || toMin(f.time) >= toMin(cfg.closesAt))
+        e.time = `Elige entre ${fmt12(minTime)} y ${fmt12(cfg.closesAt)}.`;
+    }
+    if (f.pay === 'efectivo' && f.cash && +f.cash < total) e.cash = `Debe cubrir al menos ${money(total)}${del ? ' más el envío' : ''}.`;
+    return e;
+  };
+  const submit = () => {
+    const e = validate(); setErr(e);
+    if (Object.keys(e).length) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    onSubmit(f);
+  };
+  const Err = ({ k }) => err[k] ? <div className="err">{err[k]}</div> : null;
+
+  return (
+    <>
+      <button className="link" onClick={onBack}>← Seguir comprando</button>
+      <div className="seg" style={{ marginTop: 6 }}>
+        <button className={del ? 'on' : ''} onClick={() => setMode('delivery')}>🛵 A domicilio</button>
+        <button className={!del ? 'on' : ''} onClick={() => setMode('pickup')}>🛍️ Para recoger</button>
+      </div>
+
+      <div className="card">
+        <h4>Tus datos</h4>
+        <label className="lbl">Nombre</label>
+        <input value={f.name} onChange={e => set('name', e.target.value)} placeholder="¿A nombre de quién?" autoComplete="name" maxLength={60} />
+        <Err k="name" />
+        <label className="lbl">Teléfono</label>
+        <input value={f.phone} onChange={e => set('phone', e.target.value)} placeholder="10 dígitos" inputMode="tel" autoComplete="tel" maxLength={16} />
+        <Err k="phone" />
+        <p className="hint">Solo lo usamos para avisarte sobre tu pedido.</p>
+      </div>
+
+      {del ? (
+        <div className="card">
+          <h4>¿A dónde lo llevamos?</h4>
+          <label className="lbl">Dirección</label>
+          <input value={f.address} onChange={e => set('address', e.target.value)} placeholder="Calle, número, colonia" autoComplete="street-address" maxLength={140} />
+          <Err k="address" />
+          <label className="lbl">Referencias <em>(opcional)</em></label>
+          <input value={f.addressRef} onChange={e => set('addressRef', e.target.value)} placeholder="Ej. portón verde, frente a la tienda" maxLength={120} />
+          <p className="hint">El costo de envío depende de la distancia; te lo confirmamos al aceptar tu pedido.</p>
+        </div>
+      ) : (
+        <div className="card">
+          <h4>Recoger en Xocoxtly</h4>
+          <p className="hint" style={{ fontSize: 13.5 }}>Te avisamos cuando esté listo. Al llegar, da tu nombre o el código de tu pedido.</p>
+        </div>
+      )}
+
+      <div className="card">
+        <h4>¿Para cuándo?</h4>
+        <div className="radios" style={{ marginTop: 10 }}>
+          <button className={f.when === 'asap' ? 'on' : ''} onClick={() => set('when', 'asap')}>Lo antes posible</button>
+          <button className={f.when === 'later' ? 'on' : ''} onClick={() => set('when', 'later')}>Programar hora</button>
+        </div>
+        {f.when === 'later' && (
+          <>
+            <label className="lbl">Hora {del ? 'de entrega' : 'para recoger'}</label>
+            <input type="time" value={f.time} min={minTime} max={cfg.closesAt} onChange={e => set('time', e.target.value)} />
+            <Err k="time" />
+          </>
+        )}
+      </div>
+
+      <div className="card">
+        <h4>Pago</h4>
+        <div className="radios" style={{ marginTop: 10 }}>
+          <button className={f.pay === 'efectivo' ? 'on' : ''} onClick={() => set('pay', 'efectivo')}>💵 Efectivo</button>
+          <button className={f.pay === 'transferencia' ? 'on' : ''} onClick={() => set('pay', 'transferencia')}>📲 Transferencia</button>
+        </div>
+        {f.pay === 'efectivo' ? (
+          <>
+            <label className="lbl">¿Con cuánto pagas? <em>(opcional, para llevar cambio)</em></label>
+            <input value={f.cash} onChange={e => set('cash', e.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" placeholder="Ej. 500" />
+            <Err k="cash" />
+          </>
+        ) : (
+          <p className="hint">Cuando confirmemos tu pedido te mostramos los datos para transferir.</p>
+        )}
+        <label className="check">
+          <input type="checkbox" checked={f.invoice} onChange={e => set('invoice', e.target.checked)} />
+          <span>Necesito factura <span className="muted">(se agrega IVA 16%)</span></span>
+        </label>
+      </div>
+
+      <div className="card">
+        <h4>Notas para el pedido <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>(opcional)</span></h4>
+        <textarea rows={2} value={f.note} onChange={e => set('note', e.target.value)} maxLength={240}
+          placeholder="Ej. traer cubiertos, tocar el timbre" style={{ marginTop: 8 }} />
+      </div>
+
+      <div className="card">
+        <h4>Resumen</h4>
+        {cart.map(l => (
+          <div key={l.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14, padding: '3px 0' }}>
+            <span>{l.qty}× {l.title}{l.note ? <span className="muted"> — {l.note}</span> : null}</span>
+            <span style={{ whiteSpace: 'nowrap' }}>{money(l.price * l.qty)}</span>
+          </div>
+        ))}
+        <Totals sub={sub} env={del ? null : 0} iva={iva} total={total} type={mode} />
+      </div>
+
+      <button className="btn block" disabled={!open || sending || !cart.length} onClick={submit}>
+        {sending ? 'Enviando…' : !open ? 'Ahora estamos cerrados' : `Enviar pedido · ${money(total)}${del ? ' + envío' : ''}`}
+      </button>
+      <p className="hint" style={{ textAlign: 'center' }}>El restaurante revisa y confirma tu pedido en unos minutos.</p>
+    </>
+  );
+}
+
+/* ═══ Seguimiento ════════════════════════════════════════════════════ */
+function TrackView({ o, cfg, onBack, onRepeat }) {
+  const [perm, setPerm] = useState(() => ('Notification' in window) ? Notification.permission : 'unsupported');
+  if (o === undefined) return <div className="empty"><div className="e">⏳</div>Cargando tu pedido…</div>;
+  if (o === null) return (
+    <div className="empty"><div className="e">🧾</div>No encontramos este pedido.
+      <button className="btn block" onClick={onBack}>Volver al menú</button></div>
+  );
+  const del = o.type === 'delivery';
+  const t = orderTotals(o);
+  const accepted = !['pending', 'accepting', 'rejected'].includes(o.status) && o.status !== 'cancelled';
+  const idx = STEP_IDX[o.status] ?? 0;
+  const finished = ['delivered', 'rejected', 'cancelled'].includes(o.status);
+  const steps = ['Recibido', 'Confirmado', 'En preparación', del ? 'En camino' : 'Listo para recoger', 'Entregado'];
+  const priceChanged = o.finalSubtotal != null && Math.abs(o.finalSubtotal - (o.subtotal || 0)) > 0.009;
+  const askPerm = () => Notification.requestPermission().then(setPerm).catch(() => {});
+
+  return (
+    <>
+      <div className="track-h">
+        <div className="code">PEDIDO {o.code}{o.orderNumber ? ` · #${o.orderNumber}` : ''}</div>
+        <h2>{headline(o)}</h2>
+        <div className="muted" style={{ fontSize: 13.5 }}>
+          {del ? '🛵 A domicilio' : '🛍️ Para recoger'} · {timeOf(o.createdAt)}
+          {o.scheduledTime && !finished ? <> · <b style={{ color: 'var(--brown)' }}>para las {fmt12(o.scheduledTime)}</b></> : null}
+        </div>
+      </div>
+
+      {o.status === 'rejected' || o.status === 'cancelled' ? (
+        <div className="card" style={{ background: 'var(--red-l)', borderColor: '#f3c7c2' }}>
+          {o.rejectReason ? <><b>Motivo:</b> {o.rejectReason}</> : 'El restaurante canceló este pedido.'}
+          <p className="hint">No se te cobró nada. Si tienes dudas, escríbenos.</p>
+        </div>
+      ) : (
+        <div className="card">
+          <ul className="steps">
+            {steps.map((s, i) => {
+              const done = i < idx || o.status === 'delivered';
+              return (
+                <li key={s} className={done ? 'done' : i === idx ? 'cur' : ''}>
+                  <span className="b">{done ? '✓' : i + 1}</span>
+                  <div>{s}</div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {!finished && perm === 'default' && (
+        <div className="card" style={{ background: 'var(--lime-xl)' }}>
+          <h4>¿Te avisamos cuando cambie?</h4>
+          <p className="hint">Recibe una notificación cuando confirmemos y cuando tu pedido esté listo.</p>
+          <button className="btn block dark" onClick={askPerm}>Activar avisos</button>
+        </div>
+      )}
+
+      {o.payment?.method === 'transferencia' && accepted && !finished && (
+        <div className="card">
+          <h4>Datos para transferir</h4>
+          <p style={{ fontSize: 14, marginTop: 6, whiteSpace: 'pre-line', lineHeight: 1.45 }}>
+            {cfg.transferInfo || 'Te compartimos los datos por WhatsApp.'}
+          </p>
+          <p className="hint">Monto: <b>{money(t.total)}</b> · Concepto: <b>{o.code}</b></p>
+          {cfg.whatsapp && <a className="btn block ghost" style={{ textAlign: 'center', textDecoration: 'none' }} target="_blank" rel="noopener"
+            href={waLink(cfg.whatsapp, `Hola, envío el comprobante de mi pedido ${o.code}.`)}>Enviar comprobante por WhatsApp</a>}
+        </div>
+      )}
+
+      <div className="card">
+        <h4>Tu pedido</h4>
+        {(o.items || []).map((l, i) => (
+          <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14, padding: '3px 0' }}>
+            <span>{l.qty}× {l.title || l.itemName}{l.note ? <span className="muted"> — {l.note}</span> : null}</span>
+            <span style={{ whiteSpace: 'nowrap' }}>{money(l.price * l.qty)}</span>
+          </div>
+        ))}
+        <Totals {...t} type={o.type} pendingEnv={!accepted} />
+        {priceChanged && <p className="hint">El restaurante actualizó algún precio; el total ya lo incluye.</p>}
+        {o.payment?.method === 'efectivo' && o.payment.cashAmount > 0 && (
+          <p className="hint">Pagas con {money(o.payment.cashAmount)}{accepted ? ` · cambio ${money(Math.max(0, o.payment.cashAmount - t.total))}` : ''}.</p>
+        )}
+        {del && o.address && <p className="hint">📍 {o.address}{o.addressRef ? ` (${o.addressRef})` : ''}</p>}
+        {o.note && <p className="hint">🗒 {o.note}</p>}
+      </div>
+
+      {cfg.whatsapp && !finished && (
+        <a className="btn block ghost" style={{ textAlign: 'center', textDecoration: 'none' }} target="_blank" rel="noopener"
+          href={waLink(cfg.whatsapp, `Hola, tengo una duda sobre mi pedido ${o.code}.`)}>¿Dudas? Escríbenos por WhatsApp</a>
+      )}
+      {finished && <button className="btn block" onClick={() => onRepeat(o)}>Pedir lo mismo otra vez</button>}
+      <button className="link" style={{ width: '100%', marginTop: 8 }} onClick={onBack}>← Volver al menú</button>
+    </>
+  );
+}
+
+function OrdersView({ ids, orders, onOpen, onBack }) {
+  const list = ids.map(id => orders[id]).filter(Boolean)
+    .sort((a, b) => (toDate(b.createdAt) || 0) - (toDate(a.createdAt) || 0));
+  if (!list.length) return (
+    <div className="empty"><div className="e">🧾</div>Aún no tienes pedidos en este teléfono.
+      <button className="btn block" onClick={onBack}>Ver el menú</button></div>
+  );
+  return (
+    <>
+      <h2 style={{ fontSize: 20, margin: '6px 2px 12px' }}>Mis pedidos</h2>
+      {list.map(o => (
+        <div className="card" key={o.id}>
+          <button className="order-row" onClick={() => onOpen(o.id)}>
+            <div>
+              <b>Pedido {o.code}</b>
+              <div className="muted" style={{ fontSize: 13 }}>
+                {toDate(o.createdAt)?.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })} · {timeOf(o.createdAt)} · {(o.items || []).reduce((s, l) => s + l.qty, 0)} productos · {money(orderTotals(o).total)}
+              </div>
+            </div>
+            <span className={'st ' + o.status}>{statusLabel(o)}</span>
+          </button>
+        </div>
+      ))}
+    </>
+  );
+}
+
+/* ═══ App ════════════════════════════════════════════════════════════ */
+function parseHash() {
+  const m = location.hash.match(/^#\/pedido\/([\w-]+)/);
+  if (m) return { name: 'track', id: m[1] };
+  if (location.hash === '#/pedidos') return { name: 'orders' };
+  if (location.hash === '#/pagar') return { name: 'checkout' };
+  return { name: 'menu' };
+}
+
+function App() {
+  useMinuteTick();
+  const [cfg, setCfg] = useState(null);
+  const [view, setView] = useState(parseHash);
+  const [mode, setMode] = useStored('xo_mode', 'delivery');
+  const [cart, setCart] = useStored('xo_cart', []);
+  const [profile, setProfile] = useStored('xo_profile', {});
+  const [myIds, setMyIds] = useStored('xo_orders', [], !api?.demo);
+  const [sheet, setSheet] = useState(null);       // {kind:'item', id} | {kind:'cart'}
+  const [sending, setSending] = useState(false);
+  const [toast, setToast] = useState('');
+  const toastT = useRef();
+  const say = useCallback(msg => { setToast(msg); clearTimeout(toastT.current); toastT.current = setTimeout(() => setToast(''), 2800); }, []);
+
+  const orders = useMyOrders(myIds, o => { say(`🔔 Pedido ${o.code}: ${statusLabel(o)}`); notifyStatus(o); });
+
+  useEffect(() => api ? api.watchConfig(setCfg) : undefined, []);
+  useEffect(() => {
+    const on = () => setView(parseHash());
+    window.addEventListener('hashchange', on);
+    window.addEventListener('popstate', on);
+    return () => { window.removeEventListener('hashchange', on); window.removeEventListener('popstate', on); };
+  }, []);
+  useEffect(() => { const s = document.getElementById('splash'); if (s && (cfg || apiError)) { s.style.opacity = '0'; setTimeout(() => s.remove(), 350); } }, [cfg]);
+
+  const go = useCallback((name, id) => {
+    const h = name === 'track' ? `#/pedido/${id}` : name === 'orders' ? '#/pedidos' : name === 'checkout' ? '#/pagar' : '#/';
+    if (location.hash !== h) history.pushState(null, '', h);
+    setView({ name, id }); setSheet(null); window.scrollTo(0, 0);
+  }, []);
+
+  const today = new Date().getDay();
+
+  // Si algo del carrito se agota o deja de estar disponible hoy, se quita y se avisa.
+  useEffect(() => {
+    if (!cfg || !cart.length) return;
+    const gone = cart.filter(l => { const it = ITEM_BY_ID[l.id]; return !it || !itemState(it, cfg, today).ok; });
+    if (gone.length) {
+      setCart(c => c.filter(l => !gone.includes(l)));
+      say(`Se agotó: ${gone.map(l => l.title).join(', ')}. Lo quitamos de tu pedido.`);
+    }
+  }, [cfg, today]);
+
+  if (apiError) return (
+    <div className="app"><div className="content"><div className="empty"><div className="e">📡</div>{apiError}<br />Revisa tu conexión y vuelve a abrir la página.</div></div></div>
+  );
+  if (!cfg) return null;
+
+  const open = isStoreOpen(cfg);
+  const cartCount = cart.reduce((s, l) => s + l.qty, 0);
+  const cartSub = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const activeCount = myIds.map(id => orders[id]).filter(o => o && ACTIVE_STATUSES.includes(o.status)).length;
+
+  const addToCart = (it, qty, note) => {
+    setCart(c => {
+      const i = c.findIndex(l => l.id === it.id && l.note === note);
+      if (i >= 0) return c.map((l, j) => j === i ? { ...l, qty: Math.min(30, l.qty + qty) } : l);
+      return [...c, { key: it.id + '|' + Date.now(), id: it.id, full: it.full, title: it.title, price: it.p, qty, note }];
+    });
+    setSheet(null);
+    say(`✓ ${it.title} agregado`);
+  };
+
+  const submit = f => {
+    // Revalida contra la disponibilidad actual justo antes de enviar.
+    const bad = cart.filter(l => !ITEM_BY_ID[l.id] || !itemState(ITEM_BY_ID[l.id], cfg, today).ok);
+    if (bad.length) { setCart(c => c.filter(l => !bad.includes(l))); say('Algunos productos ya no están disponibles; revisa tu pedido.'); return; }
+    if (!isStoreOpen(cfg)) { say('El restaurante acaba de cerrar los pedidos.'); return; }
+    const del = mode === 'delivery';
+    const subtotal = round2(cart.reduce((s, l) => s + l.price * l.qty, 0));
+    const data = {
+      code: genCode(), channel: 'app', status: 'pending', active: true, type: mode,
+      customer: { name: f.name.trim(), phone: onlyDigits(f.phone) },
+      address: del ? f.address.trim() : '', addressRef: del ? f.addressRef.trim() : '',
+      scheduledTime: f.when === 'later' ? f.time : '',
+      payment: { method: f.pay, cashAmount: f.pay === 'efectivo' && +f.cash > 0 ? +f.cash : null },
+      invoice: !!f.invoice, note: f.note.trim(),
+      items: cart.map(l => ({ itemId: l.id, itemName: l.full, title: l.title, price: l.price, qty: l.qty, note: l.note || '' })),
+      subtotal, menuVersion: MENU_VERSION, clientVersion: APP_VERSION,
+    };
+    setSending(true);
+    const cartCopy = cart;
+    let res;
+    try { res = api.createOrder(data); }
+    catch (e) { setSending(false); say('No se pudo enviar: ' + e.message); return; }
+    setProfile({ name: data.customer.name, phone: f.phone.trim(), address: f.address.trim(), addressRef: f.addressRef.trim() });
+    setMyIds(ids => [res.id, ...ids.filter(x => x !== res.id)].slice(0, 30));
+    setCart([]);
+    setSending(false);
+    go('track', res.id);
+    res.done.catch(e => {
+      console.error('[Xocoxtly] envío:', e);
+      setMyIds(ids => ids.filter(x => x !== res.id));
+      setCart(cartCopy);
+      go('checkout');
+      say('No pudimos enviar tu pedido. Revisa tu conexión e intenta de nuevo.');
+    });
+  };
+
+  const repeat = o => {
+    const lines = [], missing = [];
+    (o.items || []).forEach(l => {
+      const it = ITEM_BY_ID[l.itemId];
+      if (it && itemState(it, cfg, today).ok) lines.push({ key: it.id + '|' + Math.random(), id: it.id, full: it.full, title: it.title, price: it.p, qty: l.qty, note: l.note || '' });
+      else missing.push(l.title || l.itemName);
+    });
+    setCart(lines); setMode(o.type);
+    go('menu');
+    if (lines.length) setSheet({ kind: 'cart' });
+    if (missing.length) say(`Hoy no hay: ${missing.join(', ')}`);
+  };
+
+  const sheetItem = sheet?.kind === 'item' ? ITEM_BY_ID[sheet.id] : null;
+
+  return (
+    <div className="app">
+      <header className="top">
+        <img src={LOGO_URL} alt="Xocoxtly" onClick={() => go('menu')} />
+        <div className="brand">
+          <b>Xocoxtly</b>
+          <small><span className={'dot ' + (open ? 'on' : 'off')} />
+            {open ? `Recibiendo pedidos · hasta ${fmt12(cfg.closesAt)}` : cfg.acceptingOrders ? `Cerrado · abrimos ${fmt12(cfg.opensAt)}` : 'Pedidos en línea pausados'}
+          </small>
+        </div>
+        <button className="icon-btn" aria-label="Mis pedidos" onClick={() => go('orders')}>
+          🧾{activeCount > 0 && <span className="n">{activeCount}</span>}
+        </button>
+      </header>
+
+      <main className="content">
+        {api.demo && <div className="notice demo">Modo demostración: el pedido no se envía al restaurante y su avance se simula.</div>}
+        {cfg._error && <div className="notice warn">No pudimos leer la disponibilidad del restaurante. Puedes pedir; te confirmamos al recibirlo.</div>}
+        {view.name === 'menu' && (
+          <MenuView cfg={cfg} open={open} mode={mode} setMode={setMode} today={today}
+            onPick={id => setSheet({ kind: 'item', id })} />
+        )}
+        {view.name === 'checkout' && (
+          cart.length
+            ? <CheckoutView cfg={cfg} open={open} mode={mode} setMode={setMode} cart={cart} profile={profile}
+                sending={sending} onBack={() => go('menu')} onSubmit={submit} />
+            : <div className="empty"><div className="e">🛒</div>Tu pedido está vacío.<button className="btn block" onClick={() => go('menu')}>Ver el menú</button></div>
+        )}
+        {view.name === 'track' && (
+          <TrackView o={orders[view.id]} cfg={cfg} onBack={() => go('menu')} onRepeat={repeat} />
+        )}
+        {view.name === 'orders' && (
+          <OrdersView ids={myIds} orders={orders} onOpen={id => go('track', id)} onBack={() => go('menu')} />
+        )}
+      </main>
+
+      {view.name === 'menu' && cartCount > 0 && !sheet && (
+        <button className="cartbar" onClick={() => setSheet({ kind: 'cart' })}>
+          <span className="n">{cartCount}</span><span className="l">Ver mi pedido</span><b>{money(cartSub)}</b>
+        </button>
+      )}
+      {sheetItem && <ItemSheet it={sheetItem} cfg={cfg} today={today} onAdd={addToCart} onClose={() => setSheet(null)} />}
+      {sheet?.kind === 'cart' && cart.length > 0 && (
+        <CartSheet cart={cart} setCart={setCart} mode={mode} open={open}
+          onCheckout={() => go('checkout')} onClose={() => setSheet(null)} />
+      )}
+      <Toast msg={toast} />
+    </div>
+  );
+}
+
+// Si alguien abre un pedido que no es de este teléfono (link compartido), también se sigue.
+(function adoptLinkedOrder() {
+  const m = location.hash.match(/^#\/pedido\/([\w-]+)/);
+  if (!m || DEMO) return;
+  const ids = ls.get('xo_orders', []);
+  if (!ids.includes(m[1])) ls.set('xo_orders', [m[1], ...ids].slice(0, 30));
+})();
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);

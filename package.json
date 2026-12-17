@@ -1,0 +1,15 @@
+{
+  "name": "xocoxtly-customer",
+  "version": "1.0.0",
+  "description": "Xocoxtly Pedidos — PWA para que los clientes hagan su pedido y lo sigan en tiempo real",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync-menu": "node scripts/sync-menu.mjs",
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.7"
+  }
+}
