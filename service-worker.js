@@ -5,14 +5,14 @@
 //   librerías de CDN (react, firebase)        → cache-first (URLs versionadas)
 //   Firestore / APIs                          → sin interceptar (streams en vivo)
 
-const VERSION      = 'v1';
+const VERSION      = 'v2';
 const SHELL_CACHE  = 'xoc-cliente-shell-' + VERSION;
 const ASSET_CACHE  = 'xoc-cliente-assets-' + VERSION;
 const VENDOR_CACHE = 'xoc-cliente-vendor-' + VERSION;
 const ALL_CACHES   = [SHELL_CACHE, ASSET_CACHE, VENDOR_CACHE];
 
 const PRECACHE = ['/logo_oficial.jpeg', '/icon-192.png', '/manifest.json'];
-const VENDOR_HOSTS = ['www.gstatic.com', 'unpkg.com', 'cdnjs.cloudflare.com'];
+const VENDOR_HOSTS = ['www.gstatic.com', 'unpkg.com', 'cdnjs.cloudflare.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 const BYPASS_HOSTS = [
   'firestore.googleapis.com',
   'firebaseinstallations.googleapis.com',

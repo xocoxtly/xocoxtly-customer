@@ -123,16 +123,65 @@ function headline(o) {
       return o._pending ? 'Enviando tu pedido…' : 'Esperando confirmación del restaurante';
     case 'accepted':   return '¡Pedido confirmado!';
     case 'preparing':  return 'Estamos preparando tu pedido';
-    case 'quality_check': return 'Estamos revisando la calidad de tu pedido 🔍';
+    case 'quality_check': return 'Estamos revisando que todo esté perfecto';
     case 'ready':      return o.type === 'pickup' ? '¡Tu pedido está listo! Pasa por él' : 'Tu pedido pasó la revisión y sale pronto';
-    case 'on_the_way': return 'Tu pedido va en camino 🛵';
-    case 'arrived':    return '¡Llegó tu pedido! Tu repartidor está afuera 🛵';
-    case 'delivered':  return '¡Buen provecho! 🌱';
+    case 'on_the_way': return 'Tu pedido va en camino';
+    case 'arrived':    return '¡Llegó tu pedido! Tu repartidor está afuera';
+    case 'delivered':  return '¡Buen provecho!';
     case 'rejected':   return 'No pudimos tomar tu pedido';
     case 'cancelled':  return 'Tu pedido fue cancelado';
     default:           return statusLabel(o);
   }
 }
+function subline(o) {
+  switch (o.status) {
+    case 'pending': case 'accepting': return 'En cuanto el restaurante lo confirme, te avisamos aquí.';
+    case 'accepted':   return 'Ya lo tenemos. En unos momentos entra a cocina.';
+    case 'preparing':  return 'Cocina está trabajando en tu pedido.';
+    case 'quality_check': return o.type === 'pickup' ? 'Cocina ya lo terminó. Revisamos presentación y empaque.' : 'Cocina ya lo terminó. En cuanto pase la revisión, sale a tu casa.';
+    case 'ready':      return o.type === 'pickup' ? 'Te esperamos en el restaurante.' : 'Tu repartidor lo recoge en un momento.';
+    case 'on_the_way': return 'Tu repartidor ya va hacia tu domicilio.';
+    case 'arrived':    return 'Sal a recibirlo, tu repartidor te espera.';
+    case 'delivered':  return 'Gracias por pedir en Xocoxtly.';
+    default:           return '';
+  }
+}
+// Saludo según la hora local del teléfono.
+function greeting(d = new Date()) {
+  const h = d.getHours();
+  return h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+}
+const firstName = n => String(n || '').trim().split(/\s+/)[0] || '';
+
+// Íconos de línea (heredan el color del texto).
+function Ico({ d, size = 20, sw = 1.8, children }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={sw}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d ? <path d={d} /> : children}</svg>
+  );
+}
+const IcoPlus    = p => <Ico {...p} sw={2.2} d="M12 5v14M5 12h14" />;
+const IcoReceipt = p => <Ico {...p}><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" /><path d="M9 8h6M9 12h6" /></Ico>;
+const IcoSearch  = p => <Ico {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></Ico>;
+const IcoBowl    = p => <Ico {...p}><path d="M3 12h18a9 9 0 0 1-18 0z" /><path d="M8 8c0-1.5 1-2 1-3.5M12 8c0-1.5 1-2 1-3.5M16 8c0-1.5 1-2 1-3.5" /></Ico>;
+const IcoArrow   = p => <Ico {...p} d="M5 12h14M13 6l6 6-6 6" />;
+const IcoCheck   = p => <Ico {...p}><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2M9 11l1.6 1.6L13.5 9.5" /></Ico>;
+const IcoClock   = p => <Ico {...p}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></Ico>;
+const IcoFire    = p => <Ico {...p} d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-3.8 2.5-5 .5 1.5 1.2 2.3 2 2.5C11 8 11.5 5.5 12 3z" />;
+const IcoBike    = p => <Ico {...p}><circle cx="6" cy="17" r="3" /><circle cx="18" cy="17" r="3" /><path d="M6 17h5l3-7h3M14 10l-2-3H9" /></Ico>;
+const IcoHome    = p => <Ico {...p} d="M4 11l8-7 8 7v9H4zM10 20v-5h4v5" />;
+const IcoX       = p => <Ico {...p} d="M6 6l12 12M18 6L6 18" />;
+function statusIcon(o) {
+  switch (o.status) {
+    case 'pending': case 'accepting': case 'accepted': return <IcoClock size={22} />;
+    case 'preparing': return <IcoFire size={22} />;
+    case 'quality_check': return <IcoCheck size={22} />;
+    case 'ready': case 'on_the_way': return <IcoBike size={22} />;
+    case 'arrived': case 'delivered': return <IcoHome size={22} />;
+    default: return <IcoX size={22} />;
+  }
+}
+
 // Totales: antes de aceptar, el envío está por confirmar; después se usan los del POS.
 function orderTotals(o) {
   const sub = o.finalSubtotal != null ? o.finalSubtotal : o.subtotal || 0;
@@ -331,7 +380,7 @@ function Totals({ sub, env, iva, total, type, pendingEnv }) {
 }
 
 /* ═══ Menú ════════════════════════════════════════════════════════════ */
-function MenuView({ cfg, open, mode, setMode, onPick, today }) {
+function MenuView({ cfg, open, mode, setMode, onPick, today, name }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('all');
   const words = normTxt(q).split(/\s+/).filter(Boolean);
@@ -351,7 +400,15 @@ function MenuView({ cfg, open, mode, setMode, onPick, today }) {
 
   return (
     <>
-      {cfg.notice && <div className="notice info">📣 {cfg.notice}</div>}
+      <div className="greet">
+        <div className="tx">
+          <small>{open ? `Abierto · hasta ${fmt12(cfg.closesAt)}` : cfg.acceptingOrders ? `Cerrado · abrimos ${fmt12(cfg.opensAt)}` : 'Pedidos en línea pausados'}</small>
+          <h1>{greeting()}{firstName(name) ? `, ${firstName(name)}` : ''}</h1>
+          <p>{firstName(name) ? '¿Qué se te antoja hoy?' : 'Bienvenido a Xocoxtly. ¿Qué se te antoja hoy?'}</p>
+        </div>
+        <div className="ic"><IcoBowl size={32} sw={1.6} /></div>
+      </div>
+      {cfg.notice && <div className="notice info">{cfg.notice}</div>}
       {!open && (
         <div className="notice warn">
           {cfg.acceptingOrders
@@ -360,20 +417,20 @@ function MenuView({ cfg, open, mode, setMode, onPick, today }) {
         </div>
       )}
       <div className="seg">
-        <button className={mode === 'delivery' ? 'on' : ''} onClick={() => setMode('delivery')}>🛵 A domicilio</button>
-        <button className={mode === 'pickup' ? 'on' : ''} onClick={() => setMode('pickup')}>🛍️ Para recoger</button>
+        <button className={mode === 'delivery' ? 'on' : ''} onClick={() => setMode('delivery')}>A domicilio</button>
+        <button className={mode === 'pickup' ? 'on' : ''} onClick={() => setMode('pickup')}>Para recoger</button>
       </div>
       <div className="sticky-tools">
         <div className="search">
-          <span>🔍</span>
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar: chilaquiles, jugo verde, torta…" enterKeyHint="search" />
+          <IcoSearch size={18} />
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="¿Qué se te antoja?" aria-label="Buscar en el menú" enterKeyHint="search" />
         </div>
         {!words.length && (
           <div className="chips">
             <button className={'chip' + (cat === 'all' ? ' on' : '')} onClick={() => setCat('all')}>Todo</button>
             {MENU.map(c => (
               <button key={c.id} className={'chip' + (cat === c.id ? ' on' : '')} onClick={() => { setCat(c.id); window.scrollTo({ top: 0 }); }}>
-                {c.e} {c.name}
+                {c.name}
               </button>
             ))}
           </div>
@@ -387,7 +444,7 @@ function MenuView({ cfg, open, mode, setMode, onPick, today }) {
         let lastSub = null;
         return (
           <section key={c.id}>
-            <h2 className="cat-h"><span>{c.e}</span>{c.name}</h2>
+            <h2 className="cat-h">{c.name}</h2>
             <div className="list">
               {items.map(it => {
                 const st = itemState(it, cfg, today);
@@ -395,17 +452,17 @@ function MenuView({ cfg, open, mode, setMode, onPick, today }) {
                 return (
                   <React.Fragment key={it.id}>
                     {showSub && <div className="sub-h">{it.sub}</div>}
-                    <button className={'item' + (st.ok || st.inquire ? '' : ' off')} onClick={() => onPick(it.id)}>
-                      <div className="thumb">{c.e}</div>
+                    <button className={'item' + (st.ok || st.inquire ? '' : ' off')} onClick={() => onPick(it.id)}
+                      aria-label={`${it.title}${it.p > 0 ? ', ' + money(it.p) : ''}${st.tag ? ', ' + st.tag : ''}`}>
                       <div className="info">
                         <b>{it.title}</b>
                         {it.desc && <small>{it.desc}</small>}
-                        <div className="row">
-                          {it.p > 0 && <span className="price">{money(it.p)}</span>}
-                          {st.tag && <span className={'tag ' + st.cls}>{st.tag}</span>}
-                        </div>
+                        {st.tag && <div className="row"><span className={'tag ' + st.cls}>{st.tag}</span></div>}
                       </div>
-                      {st.ok ? <span className="plus">+</span> : st.inquire ? <span className="inq">Consultar</span> : null}
+                      <div className="foot-row">
+                        {it.p > 0 ? <span className="price">{money(it.p)}</span> : <span />}
+                        {st.ok ? <span className="plus"><IcoPlus size={16} /></span> : st.inquire ? <span className="inq">Consultar</span> : null}
+                      </div>
                     </button>
                   </React.Fragment>
                 );
@@ -468,7 +525,7 @@ function CartSheet({ cart, setCart, mode, open, onCheckout, onClose }) {
     <Overlay onClose={onClose}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
         <h3>Tu pedido</h3>
-        <span className="muted" style={{ fontSize: 13.5 }}>{mode === 'delivery' ? '🛵 A domicilio' : '🛍️ Para recoger'}</span>
+        <span className="muted" style={{ fontSize: 13.5 }}>{mode === 'delivery' ? 'A domicilio' : 'Para recoger'}</span>
       </div>
       {cart.map((l, i) => (
         <div className="line" key={l.key}>
@@ -642,8 +699,8 @@ function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmi
     <>
       <button className="link" onClick={onBack}>← Seguir comprando</button>
       <div className="seg" style={{ marginTop: 6 }}>
-        <button className={del ? 'on' : ''} onClick={() => setMode('delivery')}>🛵 A domicilio</button>
-        <button className={!del ? 'on' : ''} onClick={() => setMode('pickup')}>🛍️ Para recoger</button>
+        <button className={del ? 'on' : ''} onClick={() => setMode('delivery')}>A domicilio</button>
+        <button className={!del ? 'on' : ''} onClick={() => setMode('pickup')}>Para recoger</button>
       </div>
 
       <div className="card">
@@ -749,41 +806,51 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
   const accepted = !['pending', 'accepting', 'rejected'].includes(o.status) && o.status !== 'cancelled';
   const idx = stepIndex(o);
   const finished = ['delivered', 'rejected', 'cancelled'].includes(o.status);
+  // Leyendas cortas para que quepan debajo de cada segmento de la barra.
   const steps = del
-    ? ['Recibido', 'Confirmado', 'En preparación', 'Revisión de calidad', 'En camino', 'Llegó tu pedido', 'Entregado']
-    : ['Recibido', 'Confirmado', 'En preparación', 'Revisión de calidad', 'Listo para recoger', 'Entregado'];
+    ? ['Recibido', 'Aceptado', 'Cocina', 'Calidad', 'En camino', 'Llegó', 'Entregado']
+    : ['Recibido', 'Aceptado', 'Cocina', 'Calidad', 'Listo', 'Entregado'];
+  const n = steps.length;
+  const cur = o.status === 'delivered' ? n - 1 : idx;
+  const tagPos = cur <= 1 ? 's' : cur >= n - 2 ? 'e' : 'c';
+  const bad = o.status === 'rejected' || o.status === 'cancelled';
   const priceChanged = o.finalSubtotal != null && Math.abs(o.finalSubtotal - (o.subtotal || 0)) > 0.009;
   const askPerm = () => Notification.requestPermission().then(setPerm).catch(() => {});
 
   return (
     <>
-      <div className="track-h">
+      <div className="track-h" style={{ textAlign: 'left', padding: '4px 2px 10px' }}>
         <div className="code">PEDIDO {o.code}{o.orderNumber ? ` · #${o.orderNumber}` : ''}</div>
-        <h2>{headline(o)}</h2>
-        <div className="muted" style={{ fontSize: 13.5 }}>
-          {del ? '🛵 A domicilio' : '🛍️ Para recoger'} · {timeOf(o.createdAt)}
-          {o.scheduledTime && !finished ? <> · <b style={{ color: 'var(--brown)' }}>para las {fmt12(o.scheduledTime)}</b></> : null}
+        <div className="muted" style={{ fontSize: 13.5, marginTop: 3 }}>
+          {del ? 'A domicilio' : 'Para recoger'} · {timeOf(o.createdAt)}
+          {o.scheduledTime && !finished ? <> · <b style={{ color: 'var(--ink)' }}>para las {fmt12(o.scheduledTime)}</b></> : null}
         </div>
       </div>
 
-      {o.status === 'rejected' || o.status === 'cancelled' ? (
-        <div className="card" style={{ background: 'var(--red-l)', borderColor: '#f3c7c2' }}>
-          {o.rejectReason ? <><b>Motivo:</b> {o.rejectReason}</> : 'El restaurante canceló este pedido.'}
-          <p className="hint">No se te cobró nada. Si tienes dudas, escríbenos.</p>
-        </div>
-      ) : (
+      <div className={'status-card' + (bad ? ' bad' : '')} role="status">
+        <div className="hd"><span className="i">{statusIcon(o)}</span><span>{statusLabel(o)}</span></div>
+        <h2>{headline(o)}</h2>
+        {bad
+          ? <p>{o.rejectReason ? <><b>Motivo:</b> {o.rejectReason}. </> : null}No se te cobró nada. Si tienes dudas, escríbenos.</p>
+          : subline(o) && <p>{subline(o)}</p>}
+      </div>
+
+      {!bad && (
         <div className="card">
-          <ul className="steps">
+          <div className="prog" style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
+            aria-label={`Paso ${cur + 1} de ${n}: ${statusLabel(o)}`}>
+            <div className="tagcell" style={{ gridColumn: cur + 1 }}>
+              <span className={'tag2 ' + tagPos}>{o.status === 'delivered' ? 'Entregado' : 'Ahora: ' + statusLabel(o).toLowerCase()}</span>
+            </div>
             {steps.map((s, i) => {
-              const done = i < idx || o.status === 'delivered';
-              return (
-                <li key={s} className={done ? 'done' : i === idx ? 'cur' : ''}>
-                  <span className="b">{done ? '✓' : i + 1}</span>
-                  <div>{s}</div>
-                </li>
-              );
+              const st = o.status === 'delivered' || i < cur ? 'done' : i === cur ? 'cur' : '';
+              return <span key={'b' + i} className={'bar ' + st} style={{ gridColumn: i + 1 }} />;
             })}
-          </ul>
+            {steps.map((s, i) => {
+              const st = o.status === 'delivered' || i < cur ? 'done' : i === cur ? 'cur' : '';
+              return <span key={'l' + i} className={'lb ' + st + (i % 2 ? ' odd' : '') + (i === 0 ? ' first' : i === n - 1 ? ' last' : '')} style={{ gridColumn: i + 1 }} aria-hidden="true">{s}</span>;
+            })}
+          </div>
         </div>
       )}
 
@@ -996,11 +1063,11 @@ function App() {
         <div className="brand">
           <b>Xocoxtly</b>
           <small><span className={'dot ' + (open ? 'on' : 'off')} />
-            {open ? `Recibiendo pedidos · hasta ${fmt12(cfg.closesAt)}` : cfg.acceptingOrders ? `Cerrado · abrimos ${fmt12(cfg.opensAt)}` : 'Pedidos en línea pausados'}
+            <span className="ell">{mode === 'delivery' && profile.address ? `Entregar en ${profile.address}` : 'Sabor, Tradición y Calidad'}</span>
           </small>
         </div>
         <button className="icon-btn" aria-label="Mis pedidos" onClick={() => go('orders')}>
-          🧾{activeCount > 0 && <span className="n">{activeCount}</span>}
+          <IcoReceipt size={20} />{activeCount > 0 && <span className="n">{activeCount}</span>}
         </button>
       </header>
 
@@ -1008,7 +1075,7 @@ function App() {
         {api.demo && <div className="notice demo">Modo demostración: el pedido no se envía al restaurante y su avance se simula.</div>}
         {cfg._error && <div className="notice warn">No pudimos leer la disponibilidad del restaurante. Puedes pedir; te confirmamos al recibirlo.</div>}
         {view.name === 'menu' && (
-          <MenuView cfg={cfg} open={open} mode={mode} setMode={setMode} today={today}
+          <MenuView cfg={cfg} open={open} mode={mode} setMode={setMode} today={today} name={profile.name}
             onPick={id => setSheet({ kind: 'item', id })} />
         )}
         {view.name === 'checkout' && (
@@ -1027,7 +1094,8 @@ function App() {
 
       {view.name === 'menu' && cartCount > 0 && !sheet && (
         <button className="cartbar" onClick={() => setSheet({ kind: 'cart' })}>
-          <span className="n">{cartCount}</span><span className="l">Ver mi pedido</span><b>{money(cartSub)}</b>
+          <span className="l">{cartCount} producto{cartCount === 1 ? '' : 's'} · {money(cartSub)}</span>
+          <span className="go">Ver pedido <IcoArrow size={16} /></span>
         </button>
       )}
       {sheetItem && <ItemSheet it={sheetItem} cfg={cfg} today={today} onAdd={addToCart} onClose={() => setSheet(null)} />}
