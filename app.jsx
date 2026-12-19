@@ -44,6 +44,13 @@ const DEFAULT_CFG = {
 };
 const DEMO = new URLSearchParams(location.search).has('demo');
 
+/* ═══ Google Maps (pin de ubicación del cliente) ═══════════════════════
+   Llave de navegador restringida a los dominios de la app y a "Maps JavaScript API".
+   Mientras diga AQUI_…, el mapa se oculta y solo se ofrece la ubicación por GPS.     */
+const GMAPS_KEY = 'AQUI_TU_LLAVE_DE_GOOGLE_MAPS';
+const MAPS_ENABLED = !GMAPS_KEY.startsWith('AQUI_');
+const FALLBACK_CENTER = { lat: 18.75, lng: -99.07 };   // Morelos; el POS guarda el punto exacto del restaurante en config
+
 /* ═══ Utilidades ═══════════════════════════════════════════════════════ */
 const money = n => { n = +n || 0; const c = Math.round(Math.abs(n) * 100) % 100;
   return '$' + n.toLocaleString('es-MX', { minimumFractionDigits: c ? 2 : 0, maximumFractionDigits: 2 }); };
@@ -132,6 +139,38 @@ function orderTotals(o) {
   const env = o.deliveryCost != null ? o.deliveryCost : (o.type === 'pickup' ? 0 : null);
   const iva = (o.ivaApplied != null ? o.ivaApplied : o.invoice) ? round2((sub + (env || 0)) * IVA_RATE) : 0;
   return { sub, env, iva, total: round2(sub + (env || 0) + iva) };
+}
+
+/* ═══ Ubicación ═══════════════════════════════════════════════════════ */
+const validLoc = l => !!l && typeof l.lat === 'number' && typeof l.lng === 'number' && Math.abs(l.lat) <= 90 && Math.abs(l.lng) <= 180;
+const mapsPointUrl = l => `https://www.google.com/maps/search/?api=1&query=${l.lat},${l.lng}`;
+
+function getPosition() {
+  return new Promise((res, rej) => {
+    if (!('geolocation' in navigator)) return rej(new Error('Tu navegador no permite obtener la ubicación. Mueve el mapa a mano.'));
+    navigator.geolocation.getCurrentPosition(
+      p => res({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: Math.round(p.coords.accuracy) }),
+      e => rej(new Error(e.code === 1 ? 'No diste permiso de ubicación. Actívalo en tu navegador o mueve el mapa a mano.'
+        : e.code === 3 ? 'Tardó demasiado en encontrar tu ubicación. Intenta de nuevo o mueve el mapa.'
+        : 'No pudimos obtener tu ubicación. Mueve el mapa a mano.')),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+  });
+}
+
+// Carga Google Maps solo cuando el cliente abre el mapa (cada carga cuenta para la cuota).
+let gmapsPromise = null;
+function loadGoogleMaps() {
+  if (window.google && google.maps && google.maps.importLibrary) return Promise.resolve();
+  if (gmapsPromise) return gmapsPromise;
+  gmapsPromise = new Promise((resolve, reject) => {
+    window.__xoGmapsReady = () => resolve();
+    const s = document.createElement('script');
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GMAPS_KEY)}&v=weekly&loading=async&callback=__xoGmapsReady&language=es&region=MX`;
+    s.async = true;
+    s.onerror = () => { gmapsPromise = null; reject(new Error('No se pudo cargar el mapa. Revisa tu conexión.')); };
+    document.head.appendChild(s);
+  });
+  return gmapsPromise;
 }
 
 /* ═══ Datos: Firebase o demostración ══════════════════════════════════ */
@@ -449,11 +488,127 @@ function CartSheet({ cart, setCart, mode, open, onCheckout, onClose }) {
   );
 }
 
+/* ═══ Selector de ubicación (pin fijo al centro, como en apps de reparto) ═══ */
+function MapPicker({ initial, center, onConfirm, onClose }) {
+  const boxRef = useRef(null);
+  const mapRef = useRef(null);
+  const gpsRef = useRef(null);      // última lectura de GPS
+  const movedRef = useRef(false);   // ¿el cliente movió el mapa después del GPS?
+  const [state, setState] = useState('loading');
+  const [msg, setMsg] = useState('');
+  const [locating, setLocating] = useState(false);
+
+  const locate = async () => {
+    setLocating(true); setMsg('');
+    try {
+      const p = await getPosition();
+      gpsRef.current = p; movedRef.current = false;
+      if (mapRef.current) { mapRef.current.panTo(p); mapRef.current.setZoom(18); }
+      if (p.accuracy > 100) setMsg(`Tu GPS tiene poca precisión (±${p.accuracy} m). Mueve el mapa hasta tu puerta.`);
+    } catch (e) { setMsg(e.message); }
+    setLocating(false);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    window.gm_authFailure = () => { setState('error'); setMsg('El mapa no está autorizado para este sitio. Avísale al restaurante.'); };
+    loadGoogleMaps().then(async () => {
+      const { Map } = await google.maps.importLibrary('maps');
+      if (cancelled || !boxRef.current) return;
+      const start = validLoc(initial) ? initial : validLoc(center) ? center : FALLBACK_CENTER;
+      const map = new Map(boxRef.current, {
+        center: start, zoom: validLoc(initial) ? 18 : validLoc(center) ? 15 : 10,
+        gestureHandling: 'greedy', clickableIcons: false, disableDefaultUI: true,
+        zoomControl: true, mapTypeControl: true,
+        mapTypeControlOptions: { style: google.maps.MapTypeControlStyle.HORIZONTAL_BAR, position: google.maps.ControlPosition.TOP_LEFT },
+      });
+      map.addListener('dragstart', () => { movedRef.current = true; });
+      mapRef.current = map;
+      setState('ready');
+      if (!validLoc(initial)) locate();
+    }).catch(e => { if (!cancelled) { setState('error'); setMsg(e.message); } });
+    return () => { cancelled = true; };
+  }, []);
+
+  const confirm = () => {
+    const c = mapRef.current.getCenter();
+    const gps = gpsRef.current;
+    const fromGps = gps && !movedRef.current;
+    onConfirm({
+      lat: Math.round(c.lat() * 1e6) / 1e6, lng: Math.round(c.lng() * 1e6) / 1e6,
+      accuracy: fromGps ? gps.accuracy : null, source: fromGps ? 'gps' : 'pin',
+    });
+  };
+
+  return (
+    <Overlay onClose={onClose}>
+      <h3>¿Dónde te entregamos?</h3>
+      <p className="hint" style={{ marginTop: 2 }}>Mueve el mapa hasta que el pin quede en tu puerta. Puedes cambiar a vista satélite.</p>
+      <div className="mapwrap">
+        <div ref={boxRef} className="map" />
+        {state === 'ready' && <div className="pin" aria-hidden="true"><span /></div>}
+        {state === 'loading' && <div className="map-msg">Cargando mapa…</div>}
+        {state === 'error' && <div className="map-msg">{msg || 'No se pudo cargar el mapa.'}</div>}
+      </div>
+      {msg && state === 'ready' && <p className="hint" style={{ color: 'var(--amber)' }}>{msg}</p>}
+      <div className="actions">
+        <button className="btn ghost" style={{ flex: '0 0 auto' }} disabled={state !== 'ready' || locating} onClick={locate}>
+          {locating ? 'Buscando…' : '📍 Mi ubicación'}
+        </button>
+        <button className="btn" disabled={state !== 'ready'} onClick={confirm}>Confirmar ubicación</button>
+      </div>
+    </Overlay>
+  );
+}
+
+function LocationCard({ value, onChange, center }) {
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const gpsOnly = async () => {          // sin llave de Maps: solo GPS
+    setBusy(true); setMsg('');
+    try { const p = await getPosition(); onChange({ ...p, source: 'gps' }); if (p.accuracy > 100) setMsg(`Precisión baja (±${p.accuracy} m). Si puedes, sal a un lugar abierto e intenta de nuevo.`); }
+    catch (e) { setMsg(e.message); }
+    setBusy(false);
+  };
+  const open = () => MAPS_ENABLED ? setPicking(true) : gpsOnly();
+  return (
+    <div className="card">
+      <h4>📍 Ubicación en el mapa <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>(recomendado)</span></h4>
+      {validLoc(value) ? (
+        <>
+          <p style={{ fontSize: 14, marginTop: 6, color: 'var(--lime-d)', fontWeight: 700 }}>
+            ✓ Ubicación guardada{value.accuracy ? ` (±${value.accuracy} m)` : ''}
+          </p>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 8 }}>
+            <button className="btn ghost" style={{ flex: '0 0 auto', minHeight: 42, padding: '9px 14px' }} onClick={open} disabled={busy}>Cambiar</button>
+            <a className="link" href={mapsPointUrl(value)} target="_blank" rel="noopener">Ver en Google Maps</a>
+            <button className="link" style={{ marginLeft: 'auto', color: 'var(--brown-m)' }} onClick={() => onChange(null)}>Quitar</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="hint">Así tu repartidor llega directo a tu puerta, como en las apps de reparto.</p>
+          <button className="btn block" style={{ marginTop: 10 }} onClick={open} disabled={busy}>
+            {busy ? 'Buscando tu ubicación…' : MAPS_ENABLED ? '📍 Marcar mi ubicación en el mapa' : '📍 Usar mi ubicación actual'}
+          </button>
+        </>
+      )}
+      {msg && <p className="hint" style={{ color: 'var(--amber)' }}>{msg}</p>}
+      {picking && (
+        <MapPicker initial={value} center={center}
+          onConfirm={loc => { onChange(loc); setPicking(false); }} onClose={() => setPicking(false)} />
+      )}
+    </div>
+  );
+}
+
 /* ═══ Checkout ═══════════════════════════════════════════════════════ */
 function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmit, sending }) {
   const [f, setF] = useState(() => ({
     name: profile.name || '', phone: profile.phone || '', address: profile.address || '', addressRef: profile.addressRef || '',
     when: 'asap', time: '', pay: 'efectivo', cash: '', invoice: false, note: '',
+    location: validLoc(profile.location) ? profile.location : null,
   }));
   const [err, setErr] = useState({});
   const set = (k, v) => { setF(x => ({ ...x, [k]: v })); if (err[k]) setErr(e => { const n = { ...e }; delete n[k]; return n; }); };
@@ -518,6 +673,7 @@ function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmi
           <p className="hint" style={{ fontSize: 13.5 }}>Te avisamos cuando esté listo. Al llegar, da tu nombre o el código de tu pedido.</p>
         </div>
       )}
+      {del && <LocationCard value={f.location} onChange={v => set('location', v)} center={cfg.mapCenter} />}
 
       <div className="card">
         <h4>¿Para cuándo?</h4>
@@ -665,6 +821,7 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
           <p className="hint">Pagas con {money(o.payment.cashAmount)}{accepted ? ` · cambio ${money(Math.max(0, o.payment.cashAmount - t.total))}` : ''}.</p>
         )}
         {del && o.address && <p className="hint">📍 {o.address}{o.addressRef ? ` (${o.addressRef})` : ''}</p>}
+        {del && validLoc(o.location) && <p className="hint">🗺️ Compartiste tu ubicación en el mapa · <a className="link" href={mapsPointUrl(o.location)} target="_blank" rel="noopener">ver</a></p>}
         {o.note && <p className="hint">🗒 {o.note}</p>}
       </div>
 
@@ -791,6 +948,9 @@ function App() {
       scheduledTime: f.when === 'later' ? f.time : '',
       payment: { method: f.pay, cashAmount: f.pay === 'efectivo' && +f.cash > 0 ? +f.cash : null },
       invoice: !!f.invoice, note: f.note.trim(),
+      location: del && validLoc(f.location)
+        ? { lat: f.location.lat, lng: f.location.lng, accuracy: f.location.accuracy ?? null, source: f.location.source || 'pin' }
+        : null,
       items: cart.map(l => ({ itemId: l.id, itemName: l.full, title: l.title, price: l.price, qty: l.qty, note: l.note || '' })),
       subtotal, menuVersion: MENU_VERSION, clientVersion: APP_VERSION,
     };
@@ -799,7 +959,8 @@ function App() {
     let res;
     try { res = api.createOrder(data); }
     catch (e) { setSending(false); say('No se pudo enviar: ' + e.message); return; }
-    setProfile({ name: data.customer.name, phone: f.phone.trim(), address: f.address.trim(), addressRef: f.addressRef.trim() });
+    setProfile(pr => ({ name: data.customer.name, phone: f.phone.trim(), address: f.address.trim(), addressRef: f.addressRef.trim(),
+      location: del ? (data.location || null) : (pr.location || null) }));
     setMyIds(ids => [res.id, ...ids.filter(x => x !== res.id)].slice(0, 30));
     setCart([]);
     setSending(false);
