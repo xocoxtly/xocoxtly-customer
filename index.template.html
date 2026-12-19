@@ -66,6 +66,8 @@ input:focus,select:focus,textarea:focus{border-color:var(--lime);box-shadow:0 0 
 .search span{position:absolute;left:14px;top:50%;transform:translateY(-50%);font-size:16px;opacity:.6}
 .chips{display:flex;gap:7px;overflow-x:auto;padding:9px 0 2px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
+/* Windows / escritorio: con mouse no se puede deslizar, así que las categorías bajan de renglón */
+@media (min-width:600px){.chips{flex-wrap:wrap;overflow-x:visible}}
 .chip{flex:none;white-space:nowrap;padding:8px 13px;border-radius:20px;background:#fff;border:1.5px solid var(--line);font-size:13.5px;font-weight:600;color:var(--brown-m)}
 .chip.on{background:var(--brown);border-color:var(--brown);color:#fff}
 
