@@ -89,14 +89,19 @@ function isStoreOpen(cfg) {
 }
 
 /* ═══ Estados del pedido (los escribe el POS) ═══════════════════════════ */
-const ACTIVE_STATUSES = ['pending', 'accepting', 'accepted', 'preparing', 'ready', 'on_the_way', 'arrived'];
-const STEP_IDX = { pending: 0, accepting: 0, accepted: 1, preparing: 2, ready: 3, on_the_way: 3, arrived: 3, delivered: 4 };
+const ACTIVE_STATUSES = ['pending', 'accepting', 'accepted', 'preparing', 'quality_check', 'ready', 'on_the_way', 'arrived'];
+const STEP_IDX = { pending: 0, accepting: 0, accepted: 1, preparing: 2, quality_check: 3, ready: 4, on_the_way: 4 };
+// A domicilio hay un paso más ("Llegó tu pedido") que para recoger.
+const stepIndex = o => o.status === 'arrived' ? 5
+  : o.status === 'delivered' ? (o.type === 'pickup' ? 5 : 6)
+  : (STEP_IDX[o.status] ?? 0);
 function statusLabel(o) {
   switch (o.status) {
     case 'pending': case 'accepting': return 'Por confirmar';
     case 'accepted':   return 'Confirmado';
     case 'preparing':  return 'En preparación';
-    case 'ready':      return o.type === 'pickup' ? 'Listo para recoger' : 'Listo, sale pronto';
+    case 'quality_check': return 'Revisión de calidad';
+    case 'ready':      return o.type === 'pickup' ? 'Listo para recoger' : 'Validado, sale pronto';
     case 'on_the_way': return 'En camino';
     case 'arrived':    return 'Llegó tu pedido';
     case 'delivered':  return 'Entregado';
@@ -111,9 +116,10 @@ function headline(o) {
       return o._pending ? 'Enviando tu pedido…' : 'Esperando confirmación del restaurante';
     case 'accepted':   return '¡Pedido confirmado!';
     case 'preparing':  return 'Estamos preparando tu pedido';
-    case 'ready':      return o.type === 'pickup' ? '¡Tu pedido está listo! Pasa por él' : 'Tu pedido está listo y sale pronto';
+    case 'quality_check': return 'Estamos revisando la calidad de tu pedido 🔍';
+    case 'ready':      return o.type === 'pickup' ? '¡Tu pedido está listo! Pasa por él' : 'Tu pedido pasó la revisión y sale pronto';
     case 'on_the_way': return 'Tu pedido va en camino 🛵';
-    case 'arrived':    return 'Tu repartidor llegó';
+    case 'arrived':    return '¡Llegó tu pedido! Tu repartidor está afuera 🛵';
     case 'delivered':  return '¡Buen provecho! 🌱';
     case 'rejected':   return 'No pudimos tomar tu pedido';
     case 'cancelled':  return 'Tu pedido fue cancelado';
@@ -175,8 +181,9 @@ function makeDemoApi() {
         [4000, { status: 'accepted', orderNumber: String(seq++).padStart(3, '0'), deliveryCost: env,
                  ivaApplied: !!data.invoice, finalSubtotal: sub, finalTotal: round2(sub + env + iva) }],
         [6000, { status: 'preparing' }],
-        [7000, { status: 'ready' }],
-        ...(del ? [[5000, { status: 'on_the_way' }]] : []),
+        [6000, { status: 'quality_check' }],
+        [6000, { status: 'ready' }],
+        ...(del ? [[5000, { status: 'on_the_way' }], [5000, { status: 'arrived' }]] : []),
         [6000, { status: 'delivered', active: false }],
       ];
       let t = 0; plan.forEach(([ms, p]) => { t += ms; setTimeout(() => patch(id, p), t); });
@@ -584,9 +591,11 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
   const del = o.type === 'delivery';
   const t = orderTotals(o);
   const accepted = !['pending', 'accepting', 'rejected'].includes(o.status) && o.status !== 'cancelled';
-  const idx = STEP_IDX[o.status] ?? 0;
+  const idx = stepIndex(o);
   const finished = ['delivered', 'rejected', 'cancelled'].includes(o.status);
-  const steps = ['Recibido', 'Confirmado', 'En preparación', del ? 'En camino' : 'Listo para recoger', 'Entregado'];
+  const steps = del
+    ? ['Recibido', 'Confirmado', 'En preparación', 'Revisión de calidad', 'En camino', 'Llegó tu pedido', 'Entregado']
+    : ['Recibido', 'Confirmado', 'En preparación', 'Revisión de calidad', 'Listo para recoger', 'Entregado'];
   const priceChanged = o.finalSubtotal != null && Math.abs(o.finalSubtotal - (o.subtotal || 0)) > 0.009;
   const askPerm = () => Notification.requestPermission().then(setPerm).catch(() => {});
 
