@@ -16,6 +16,7 @@
    el avance del pedido se simula solo.
    ════════════════════════════════════════════════════════════════════ */
 import { MENU, MENU_VERSION } from './menu.data.js';
+import { customFor, EXTRA_CATALOG } from './ingredients.data.js';
 
 const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
@@ -80,6 +81,25 @@ const ls = {
 /* ═══ Menú ═════════════════════════════════════════════════════════════ */
 const ITEM_BY_ID = {};
 MENU.forEach(c => c.items.forEach(i => { ITEM_BY_ID[i.id] = { ...i, cat: c }; }));
+
+// Desglose de ingredientes por producto (null si no se personaliza).
+const CUSTOM_BY_ID = {};
+Object.values(ITEM_BY_ID).forEach(it => { const c = customFor(it); if (c) CUSTOM_BY_ID[it.id] = c; });
+
+// Texto de lo que eligió el cliente, para carrito, seguimiento y cocina.
+function lineDetails(l) {
+  const out = [];
+  (l.choices || []).forEach(c => out.push({ t: `${c.label}: ${c.value}`, k: 'choice' }));
+  (l.removed || []).forEach(r => out.push({ t: `Sin ${r.toLowerCase()}`, k: 'removed' }));
+  (l.extras || []).forEach(e => out.push({ t: `+ ${e.name} (${money(e.cost)})`, k: 'extra' }));
+  return out;
+}
+function LineDetails({ l }) {
+  const d = lineDetails(l);
+  if (!d.length) return null;
+  return <span className="ldet">{d.map((x, i) => <span key={i} className={x.k}>{x.t}</span>)}</span>;
+}
+const lineSig = l => JSON.stringify([l.id, l.note || '', l.choices || [], l.removed || [], (l.extras || []).map(e => e.id)]);
 
 // ¿Se puede pedir hoy? Devuelve también la etiqueta a mostrar.
 function itemState(it, cfg, today) {
@@ -171,6 +191,7 @@ const IcoFire    = p => <Ico {...p} d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2
 const IcoBike    = p => <Ico {...p}><circle cx="6" cy="17" r="3" /><circle cx="18" cy="17" r="3" /><path d="M6 17h5l3-7h3M14 10l-2-3H9" /></Ico>;
 const IcoHome    = p => <Ico {...p} d="M4 11l8-7 8 7v9H4zM10 20v-5h4v5" />;
 const IcoX       = p => <Ico {...p} d="M6 6l12 12M18 6L6 18" />;
+const IcoTick    = p => <Ico {...p} sw={p.sw || 2.2} d="M5 12.5l4.5 4.5L19 7.5" />;
 function statusIcon(o) {
   switch (o.status) {
     case 'pending': case 'accepting': case 'accepted': return <IcoClock size={22} />;
@@ -479,8 +500,27 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name }) {
 function ItemSheet({ it, cfg, today, onAdd, onClose }) {
   const [qty, setQty] = useState(1);
   const [note, setNote] = useState('');
+  const custom = CUSTOM_BY_ID[it.id] || null;
+  const [picks, setPicks] = useState({});          // { Salsa: 'Verdes' }
+  const [removed, setRemoved] = useState([]);      // ['Cebolla']
+  const [extraIds, setExtraIds] = useState([]);    // ['aguacate']
+  const [tried, setTried] = useState(false);
   const st = itemState(it, cfg, today);
-  const choice = /elige|verdes o rojos|al gusto|1 ingrediente|2 ingredientes|3 ingredientes| o /i.test(`${it.title} ${it.desc || ''} ${it.sub || ''}`);
+  const choice = /elige|al gusto|1 ingrediente|2 ingredientes|3 ingredientes/i.test(`${it.title} ${it.desc || ''}`);
+  const extras = custom ? custom.extras.filter(e => extraIds.includes(e.id)) : [];
+  const extraCost = extras.reduce((s, e) => s + e.cost, 0);
+  const unit = it.p + extraCost;
+  const missing = custom ? custom.choices.filter(c => !picks[c.label]) : [];
+  const toggle = (arr, set, v) => set(arr.includes(v) ? arr.filter(x => x !== v) : [...arr, v]);
+  const add = () => {
+    if (missing.length) { setTried(true); return; }
+    onAdd(it, qty, note.trim(), custom ? {
+      choices: custom.choices.map(c => ({ label: c.label, value: picks[c.label] })),
+      removed: custom.base.filter(b => removed.includes(b)),
+      extras: extras.map(e => ({ id: e.id, name: e.name, cost: e.cost })),
+      extraCost,
+    } : null);
+  };
   return (
     <Overlay onClose={onClose}>
       <div className="hero">{it.cat.e}</div>
@@ -492,12 +532,69 @@ function ItemSheet({ it, cfg, today, onAdd, onClose }) {
       </div>
       {st.ok ? (
         <>
+          {custom && custom.choices.map(c => (
+            <div className="opt" key={c.label}>
+              <div className="opt-h"><b>{c.label}</b><span className={'req' + (tried && !picks[c.label] ? ' miss' : '')}>Elige una</span></div>
+              <div className="pills" role="radiogroup" aria-label={c.label}>
+                {c.options.map(o => (
+                  <button key={o} role="radio" aria-checked={picks[c.label] === o} className={'pill' + (picks[c.label] === o ? ' on' : '')}
+                    onClick={() => setPicks(p => ({ ...p, [c.label]: o }))}>{o}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+
+          {custom && custom.base.length > 0 && (
+            <div className="opt">
+              <div className="opt-h"><b>Ingredientes incluidos</b><span>Ya vienen en el precio</span></div>
+              <p className="hint" style={{ marginTop: 0 }}>Toca un ingrediente para quitarlo.</p>
+              <div className="pills">
+                {custom.base.map(b => {
+                  const off = removed.includes(b);
+                  return (
+                    <button key={b} aria-pressed={!off} className={'pill base' + (off ? ' off' : '')} onClick={() => toggle(removed, setRemoved, b)}>
+                      {off ? <IcoX size={14} sw={2.2} /> : <IcoTick size={14} />}{off ? 'Sin ' + b.toLowerCase() : b}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {custom && custom.extras.length > 0 && (
+            <div className="opt">
+              <div className="opt-h"><b>Extras</b><span className="cost">Costo adicional</span></div>
+              <div className="xnote">Cada ingrediente extra tiene un <b>costo adicional</b> que se suma al precio del producto.</div>
+              <div className="xlist">
+                {custom.extras.map(e => {
+                  const on = extraIds.includes(e.id);
+                  return (
+                    <button key={e.id} role="checkbox" aria-checked={on} className={'xrow' + (on ? ' on' : '')} onClick={() => toggle(extraIds, setExtraIds, e.id)}>
+                      <span className="box">{on && <IcoTick size={14} sw={2.6} />}</span>
+                      <span className="nm">{e.name}</span>
+                      <span className="pr">+{money(e.cost)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <label className="lbl">{choice ? 'Tu elección e indicaciones' : 'Indicaciones para cocina'} <em>(opcional)</em></label>
           <textarea rows={2} value={note} onChange={e => setNote(e.target.value)} maxLength={160}
-            placeholder={choice ? 'Ej. verdes, con pollo, aderezo de mango' : 'Ej. sin cebolla, salsa aparte'} />
+            placeholder={choice ? 'Ej. aderezo de mango, semilla de girasol' : 'Ej. salsa aparte, bien dorado'} />
+
+          {custom && (
+            <div className="sum" style={{ marginTop: 14 }}>
+              <div><span>Precio del producto</span><span>{money(it.p)}</span></div>
+              {extras.map(e => <div key={e.id} className="xline"><span>+ {e.name}</span><span>{money(e.cost)}</span></div>)}
+              {extras.length > 0 && <div style={{ fontWeight: 700 }}><span>Por pieza</span><span>{money(unit)}</span></div>}
+            </div>
+          )}
+          {tried && missing.length > 0 && <p className="err">Elige {missing.map(c => c.label.toLowerCase()).join(' y ')} para continuar.</p>}
           <div className="actions">
             <Qty value={qty} onChange={setQty} />
-            <button className="btn" onClick={() => onAdd(it, qty, note.trim())}>Agregar · {money(it.p * qty)}</button>
+            <button className="btn" onClick={add}>Agregar · {money(unit * qty)}</button>
           </div>
         </>
       ) : st.inquire ? (
@@ -531,8 +628,9 @@ function CartSheet({ cart, setCart, mode, open, onCheckout, onClose }) {
         <div className="line" key={l.key}>
           <div className="t">
             <b>{l.title}</b>
+            <LineDetails l={l} />
             {l.note && <i>“{l.note}”</i>}
-            <small>{money(l.price)} c/u</small>
+            <small>{money(l.price)} c/u{l.extraCost > 0 ? ` (incluye ${money(l.extraCost)} de extras)` : ''}</small>
           </div>
           <Qty small value={l.qty} min={0} onChange={q => setQty(i, q)} />
         </div>
@@ -778,7 +876,7 @@ function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmi
         <h4>Resumen</h4>
         {cart.map(l => (
           <div key={l.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14, padding: '3px 0' }}>
-            <span>{l.qty}× {l.title}{l.note ? <span className="muted"> — {l.note}</span> : null}</span>
+            <span>{l.qty}× {l.title}{l.note ? <span className="muted"> — {l.note}</span> : null}<LineDetails l={l} /></span>
             <span style={{ whiteSpace: 'nowrap' }}>{money(l.price * l.qty)}</span>
           </div>
         ))}
@@ -878,7 +976,7 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
         <h4>Tu pedido</h4>
         {(o.items || []).map((l, i) => (
           <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14, padding: '3px 0' }}>
-            <span>{l.qty}× {l.title || l.itemName}{l.note ? <span className="muted"> — {l.note}</span> : null}</span>
+            <span>{l.qty}× {l.title || l.itemName}{l.note ? <span className="muted"> — {l.note}</span> : null}<LineDetails l={l} /></span>
             <span style={{ whiteSpace: 'nowrap' }}>{money(l.price * l.qty)}</span>
           </div>
         ))}
@@ -991,11 +1089,14 @@ function App() {
   const cartSub = cart.reduce((s, l) => s + l.price * l.qty, 0);
   const activeCount = myIds.map(id => orders[id]).filter(o => o && ACTIVE_STATUSES.includes(o.status)).length;
 
-  const addToCart = (it, qty, note) => {
+  const addToCart = (it, qty, note, custom) => {
+    const line = { key: it.id + '|' + Date.now(), id: it.id, full: it.full, title: it.title,
+      basePrice: it.p, extraCost: custom ? custom.extraCost : 0, price: it.p + (custom ? custom.extraCost : 0), qty, note,
+      choices: custom ? custom.choices : [], removed: custom ? custom.removed : [], extras: custom ? custom.extras : [] };
     setCart(c => {
-      const i = c.findIndex(l => l.id === it.id && l.note === note);
+      const i = c.findIndex(l => lineSig(l) === lineSig(line));
       if (i >= 0) return c.map((l, j) => j === i ? { ...l, qty: Math.min(30, l.qty + qty) } : l);
-      return [...c, { key: it.id + '|' + Date.now(), id: it.id, full: it.full, title: it.title, price: it.p, qty, note }];
+      return [...c, line];
     });
     setSheet(null);
     say(`✓ ${it.title} agregado`);
@@ -1018,7 +1119,9 @@ function App() {
       location: del && validLoc(f.location)
         ? { lat: f.location.lat, lng: f.location.lng, accuracy: f.location.accuracy ?? null, source: f.location.source || 'pin' }
         : null,
-      items: cart.map(l => ({ itemId: l.id, itemName: l.full, title: l.title, price: l.price, qty: l.qty, note: l.note || '' })),
+      items: cart.map(l => ({ itemId: l.id, itemName: l.full, title: l.title, price: l.price, qty: l.qty, note: l.note || '',
+        basePrice: l.basePrice ?? l.price, extraCost: l.extraCost || 0,
+        choices: l.choices || [], removed: l.removed || [], extras: l.extras || [] })),
       subtotal, menuVersion: MENU_VERSION, clientVersion: APP_VERSION,
     };
     setSending(true);
@@ -1045,7 +1148,13 @@ function App() {
     const lines = [], missing = [];
     (o.items || []).forEach(l => {
       const it = ITEM_BY_ID[l.itemId];
-      if (it && itemState(it, cfg, today).ok) lines.push({ key: it.id + '|' + Math.random(), id: it.id, full: it.full, title: it.title, price: it.p, qty: l.qty, note: l.note || '' });
+      if (it && itemState(it, cfg, today).ok) {
+        // Los extras se cobran con el precio vigente del catálogo.
+        const extras = (l.extras || []).filter(e => EXTRA_CATALOG[e.id]).map(e => ({ id: e.id, ...EXTRA_CATALOG[e.id] }));
+        const extraCost = extras.reduce((s, e) => s + e.cost, 0);
+        lines.push({ key: it.id + '|' + Math.random(), id: it.id, full: it.full, title: it.title, basePrice: it.p, extraCost,
+          price: it.p + extraCost, qty: l.qty, note: l.note || '', choices: l.choices || [], removed: l.removed || [], extras });
+      }
       else missing.push(l.title || l.itemName);
     });
     setCart(lines); setMode(o.type);

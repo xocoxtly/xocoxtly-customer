@@ -172,6 +172,35 @@ input:focus,select:focus,textarea:focus{border-color:var(--lime);box-shadow:0 0 
 .pin::after{content:"";position:absolute;left:-6px;top:-3px;width:12px;height:6px;border-radius:50%;background:rgba(0,0,0,.35)}
 .toast{position:fixed;left:50%;transform:translate(-50%,-12px);top:calc(76px + env(safe-area-inset-top));z-index:90;background:var(--ink);color:#fff;padding:11px 16px;border-radius:12px;font-size:14px;max-width:calc(100% - 28px);width:max-content;opacity:0;transition:.25s;pointer-events:none;box-shadow:0 8px 20px rgba(0,0,0,.2)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
+/* Personalización de ingredientes */
+.opt{margin-top:18px}
+.opt-h{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px}
+.opt-h b{font-size:16px;font-weight:700}
+.opt-h span{font-size:12px;color:var(--brown-m)}
+.opt-h .req{background:#efeee8;color:var(--brown-m);border-radius:20px;padding:3px 9px;font-weight:600}
+.opt-h .req.miss{background:var(--red-l);color:var(--red)}
+.opt-h .cost{background:var(--amber-l);color:var(--amber);border-radius:20px;padding:3px 9px;font-weight:600}
+.pills{display:flex;flex-wrap:wrap;gap:8px}
+.pill{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:8px 14px;border-radius:20px;background:#fff;border:1.5px solid var(--line);font-size:14px;font-weight:500;color:var(--ink)}
+.pill.on{background:var(--ink);border-color:var(--ink);color:#fff;font-weight:600}
+.pill.base{background:var(--lime-xl);border-color:#d6e5ae}
+.pill.base svg{color:var(--lime-d)}
+.pill.base.off{background:#fff;border-color:var(--line);border-style:dashed;color:var(--brown-m);text-decoration:line-through}
+.pill.base.off svg{color:var(--red)}
+.xnote{background:var(--amber-l);color:#7a4d00;border-radius:12px;padding:9px 12px;font-size:13px;line-height:1.4;margin-bottom:8px}
+.xlist{display:flex;flex-direction:column;border:1.5px solid var(--line);border-radius:16px;overflow:hidden}
+.xrow{display:flex;align-items:center;gap:12px;min-height:48px;padding:10px 14px;text-align:left;width:100%;background:#fff}
+.xrow+.xrow{border-top:1px solid var(--line)}
+.xrow .box{width:22px;height:22px;flex:none;border-radius:7px;border:1.8px solid #c9c8c0;display:grid;place-items:center;color:#fff}
+.xrow.on .box{background:var(--ink);border-color:var(--ink)}
+.xrow .nm{flex:1;font-size:14.5px}
+.xrow .pr{font-size:14px;font-weight:600;color:var(--amber)}
+.xrow.on .nm{font-weight:600}
+.sum .xline{color:var(--amber);font-size:13.5px}
+.ldet{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:3px;font-size:12.5px;font-style:normal}
+.ldet .choice{color:var(--ink);font-weight:600}
+.ldet .removed{color:var(--red)}
+.ldet .extra{color:var(--amber);font-weight:600}
 .greet{background:var(--ink);color:#fff;border-radius:24px;padding:20px;display:flex;gap:14px;align-items:center;margin:4px 0 14px}
 .greet .tx{flex:1;min-width:0}
 .greet small{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;letter-spacing:.4px;color:#c3dd7a;text-transform:uppercase}

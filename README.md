@@ -78,3 +78,14 @@ y despliega. Si se te olvida, no pasa nada grave: el POS reprecia al aceptar.
    configuración pública del proyecto. El siguiente paso recomendado es el inicio de sesión
    anónimo en el POS para cerrar esa lectura solo al personal.
 4. Haz un pedido real de prueba de punta a punta (domicilio y para recoger) con el equipo.
+
+## Ingredientes y extras (`ingredients.data.js`)
+
+Cada platillo se puede personalizar en la app:
+
+- **Ingredientes incluidos**: ya vienen en el precio; el cliente puede quitarlos ("Sin cebolla"). Se leen de la descripción del menú o se definen a mano en `RULES`.
+- **Elecciones** (salsa, pan, sabor…): obligatorias y sin costo.
+- **Extras**: tienen costo adicional. Los precios están en `EXTRA_CATALOG` (provisionales, de $5 a $10). Cambia el precio ahí y aplica a todo el menú; luego `npm run build`.
+
+El POS cobra precio base del menú + extras (tope de $50 por extra) y manda a cocina las elecciones, lo que se quitó y los extras.
+`npm run sync-menu` no toca este archivo.
