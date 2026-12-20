@@ -126,7 +126,52 @@ function LineDetails({ l }) {
   if (!d.length) return null;
   return <span className="ldet">{d.map((x, i) => <span key={i} className={x.k}>{x.t}</span>)}</span>;
 }
-const lineSig = l => JSON.stringify([l.id, l.note || '', l.choices || [], l.removed || [], !!l.conTodo, (l.extras || []).map(e => e.id)]);
+const lineSig = l => JSON.stringify([l.group || '', l.id, l.note || '', l.choices || [], l.removed || [], !!l.conTodo, (l.extras || []).map(e => e.id)]);
+
+/* ═══ Pedidos agrupados: un cliente arma varios pedidos (el suyo y el de otros) y paga todo.
+   Cada línea del carrito lleva `group`; al enviar, cada producto lleva `groupName` y
+   `groupIdx` para que en Xocoxtly se empaque por persona. ═══ */
+const DEFAULT_GROUPS = [{ id: 'g1', name: '' }];
+const groupLabel = (g, i) => (g && g.name && g.name.trim()) || `Pedido ${i + 1}`;
+// Pone groupName/groupIdx a las líneas del carrito (solo si hay más de un pedido con productos).
+function cartWithGroups(cart, groups) {
+  const parts = splitCart(cart, groups).filter(p => p.lines.length);
+  if (parts.length < 2) return cart.map(l => ({ ...l, groupName: undefined, groupIdx: undefined }));
+  return parts.flatMap((p, i) => p.lines.map(l => ({ ...l, groupName: p.label, groupIdx: i })));
+}
+function splitCart(cart, groups) {
+  const gs = groups && groups.length ? groups : DEFAULT_GROUPS;
+  return gs.map((g, i) => {
+    const lines = cart.filter(l => (l.group || gs[0].id) === g.id);
+    return { g, idx: i, label: groupLabel(g, i), lines, sub: lines.reduce((s, l) => s + l.price * l.qty, 0) };
+  });
+}
+// Productos de un pedido ya enviado, agrupados por persona (si los hay).
+function splitItems(items) {
+  const out = [];
+  (items || []).forEach(l => {
+    const name = l.groupName || '';
+    let b = out.find(x => x.name === name);
+    if (!b) out.push(b = { name, idx: +l.groupIdx || 0, lines: [] });
+    b.lines.push(l);
+  });
+  return out.sort((a, b) => a.idx - b.idx).map(b => ({ ...b, sub: b.lines.reduce((s, l) => s + (l.price || 0) * (l.qty || 1), 0) }));
+}
+function ItemLines({ items, keyOf }) {
+  const parts = splitItems(items);
+  const grouped = parts.length > 1 || (parts[0] && parts[0].name);
+  return parts.map((p, pi) => (
+    <div key={'g' + pi} className={grouped ? 'pgroup' : ''}>
+      {grouped && <div className="pg-h"><span><IcoUser size={15} /> {p.name || `Pedido ${pi + 1}`}</span><b>{money(p.sub)}</b></div>}
+      {p.lines.map((l, i) => (
+        <div key={keyOf ? keyOf(l, i) : i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14, padding: '3px 0' }}>
+          <span>{l.qty}× {l.title || l.itemName}{l.note ? <span className="muted"> — {l.note}</span> : null}<LineDetails l={l} /></span>
+          <span style={{ whiteSpace: 'nowrap' }}>{money(l.price * l.qty)}</span>
+        </div>
+      ))}
+    </div>
+  ));
+}
 
 // ¿Se puede pedir hoy? Devuelve también la etiqueta a mostrar.
 function itemState(it, cfg, today) {
@@ -245,6 +290,7 @@ const IcoX       = p => <Ico {...p} d="M6 6l12 12M18 6L6 18" />;
 const IcoCash    = p => <Ico {...p}><rect x="3" y="6" width="18" height="12" rx="2" /><circle cx="12" cy="12" r="2.5" /><path d="M6.5 9.5v.01M17.5 14.5v.01" /></Ico>;
 const IcoCopy    = p => <Ico {...p}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h8" /></Ico>;
 const IcoUpload  = p => <Ico {...p} d="M12 16V4M7 9l5-5 5 5M4 20h16" />;
+const IcoUser    = p => <Ico {...p}><circle cx="12" cy="8" r="3.5" /><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5" /></Ico>;
 const IcoTick    = p => <Ico {...p} sw={p.sw || 2.2} d="M5 12.5l4.5 4.5L19 7.5" />;
 function statusIcon(o) {
   switch (o.status) {
@@ -520,6 +566,20 @@ function SpecialCard({ cfg, today, onPick }) {
 function MenuView({ cfg, open, mode, setMode, onPick, today, name, banner }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('all');
+  const stickyRef = useRef(null), listRef = useRef(null), chipsRef = useRef(null);
+  // Al cambiar de categoría la vista se queda en el menú: si ya bajaste, la lista
+  // empieza justo debajo de la barra de búsqueda y categorías (no se va hasta arriba).
+  const pickCat = (id, btn) => {
+    setCat(id);
+    if (btn && btn.scrollIntoView) btn.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    requestAnimationFrame(() => {
+      const st = stickyRef.current, lr = listRef.current;
+      if (!st || !lr) return;
+      const stuckBottom = (parseFloat(getComputedStyle(st).top) || 0) + st.offsetHeight;
+      const target = lr.getBoundingClientRect().top + window.scrollY - stuckBottom - 4;
+      if (window.scrollY > target) window.scrollTo({ top: target });
+    });
+  };
   const words = normTxt(q).split(/\s+/).filter(Boolean);
 
   const groups = useMemo(() => {
@@ -562,16 +622,16 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name, banner }) {
         <button className={mode === 'delivery' ? 'on' : ''} onClick={() => setMode('delivery')}>A domicilio</button>
         <button className={mode === 'pickup' ? 'on' : ''} onClick={() => setMode('pickup')}>Para recoger</button>
       </div>
-      <div className="sticky-tools">
+      <div className="sticky-tools" ref={stickyRef}>
         <div className="search">
           <IcoSearch size={18} />
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="¿Qué se te antoja?" aria-label="Buscar en el menú" enterKeyHint="search" />
         </div>
         {!words.length && (
-          <div className="chips">
-            <button className={'chip' + (cat === 'all' ? ' on' : '')} onClick={() => setCat('all')}>Todo</button>
+          <div className="chips" ref={chipsRef}>
+            <button className={'chip' + (cat === 'all' ? ' on' : '')} onClick={e => pickCat('all', e.currentTarget)}>Todo</button>
             {MENU.map(c => (
-              <button key={c.id} className={'chip' + (cat === c.id ? ' on' : '')} onClick={() => { setCat(c.id); window.scrollTo({ top: 0 }); }}>
+              <button key={c.id} className={'chip' + (cat === c.id ? ' on' : '')} onClick={e => pickCat(c.id, e.currentTarget)}>
                 {c.name}
               </button>
             ))}
@@ -579,6 +639,7 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name, banner }) {
         )}
       </div>
 
+      <div ref={listRef} />
       {words.length > 0 && <p className="muted" style={{ fontSize: 13, margin: '8px 2px 0' }}>{total} resultado{total === 1 ? '' : 's'}</p>}
       {groups.length === 0 && <div className="empty"><div className="e">🔎</div>No encontramos “{q}”. Prueba con otra palabra.</div>}
 
@@ -618,7 +679,7 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name, banner }) {
   );
 }
 
-function ItemSheet({ it, cfg, today, onAdd, onClose }) {
+function ItemSheet({ it, cfg, today, onAdd, onClose, groupName }) {
   const [qty, setQty] = useState(1);
   const [note, setNote] = useState('');
   const custom = CUSTOM_BY_ID[it.id] || null;
@@ -753,7 +814,7 @@ function ItemSheet({ it, cfg, today, onAdd, onClose }) {
           {tried && missing.length > 0 && <p className="err">Elige {missing.map(c => c.label.toLowerCase()).join(' y ')} para continuar.</p>}
           <div className="actions">
             <Qty value={qty} onChange={setQty} />
-            <button className="btn" onClick={add}>Agregar · {money(unit * qty)}</button>
+            <button className="btn" onClick={add}>{groupName ? `Agregar a ${groupName}` : 'Agregar'} · {money(unit * qty)}</button>
           </div>
         </>
       ) : st.inquire ? (
@@ -773,27 +834,64 @@ function ItemSheet({ it, cfg, today, onAdd, onClose }) {
   );
 }
 
-function CartSheet({ cart, setCart, mode, open, onCheckout, onClose }) {
+function CartSheet({ cart, setCart, groups, setGroups, curGroup, setCurGroup, mode, open, onCheckout, onClose, say }) {
   const sub = cart.reduce((s, l) => s + l.price * l.qty, 0);
-  const setQty = (i, q) => setCart(c => q <= 0 ? c.filter((_, j) => j !== i) : c.map((l, j) => j === i ? { ...l, qty: q } : l));
+  const setQty = (key, q) => setCart(c => q <= 0 ? c.filter(l => l.key !== key) : c.map(l => l.key === key ? { ...l, qty: q } : l));
   useEffect(() => { if (!cart.length) onClose(); }, [cart.length]);
+  const parts = splitCart(cart, groups);
+  const multi = groups.length > 1;
+  const addGroup = () => {
+    const id = 'g' + Date.now().toString(36);
+    setGroups(g => [...g, { id, name: '' }]);
+    setCurGroup(id);
+    onClose();
+    say(`Ahora agregas productos al Pedido ${groups.length + 1}`);
+  };
+  const addHere = id => { setCurGroup(id); onClose(); };
+  const removeGroup = p => {
+    if (p.lines.length && !confirm(`¿Quitar ${p.label} y sus ${p.lines.length} producto(s)?`)) return;
+    setCart(c => c.filter(l => (l.group || groups[0].id) !== p.g.id));
+    const rest = groups.filter(g => g.id !== p.g.id);
+    setGroups(rest.length ? rest : DEFAULT_GROUPS);
+    if (curGroup === p.g.id) setCurGroup((rest[0] || DEFAULT_GROUPS[0]).id);
+  };
+  const rename = (id, name) => setGroups(gs => gs.map(g => g.id === id ? { ...g, name: name.slice(0, 30) } : g));
+  const lineRow = l => (
+    <div className="line" key={l.key}>
+      <div className="t">
+        <b>{l.title}</b>
+        <LineDetails l={l} />
+        {l.note && <i>“{l.note}”</i>}
+        <small>{money(l.price)} c/u{l.extraCost > 0 ? ` (incluye ${money(l.extraCost)} de extras)` : ''}</small>
+      </div>
+      <Qty small value={l.qty} min={0} onChange={q => setQty(l.key, q)} />
+    </div>
+  );
   return (
     <Overlay onClose={onClose}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <h3>Tu pedido</h3>
+        <h3>{multi ? `Tus pedidos (${groups.length})` : 'Tu pedido'}</h3>
         <span className="muted" style={{ fontSize: 13.5 }}>{mode === 'delivery' ? 'A domicilio' : 'Para recoger'}</span>
       </div>
-      {cart.map((l, i) => (
-        <div className="line" key={l.key}>
-          <div className="t">
-            <b>{l.title}</b>
-            <LineDetails l={l} />
-            {l.note && <i>“{l.note}”</i>}
-            <small>{money(l.price)} c/u{l.extraCost > 0 ? ` (incluye ${money(l.extraCost)} de extras)` : ''}</small>
+      {multi && <p className="hint" style={{ marginTop: 4 }}>Ponle nombre a cada pedido para que lo empaquemos por separado. Pagas todo junto.</p>}
+      {!multi ? cart.map(lineRow) : parts.map(p => (
+        <div key={p.g.id} className={'cgroup' + (p.g.id === curGroup ? ' cur' : '')}>
+          <div className="cg-h">
+            <IcoUser size={17} />
+            <input value={p.g.name} onChange={e => rename(p.g.id, e.target.value)} placeholder={`Pedido ${p.idx + 1} · ¿para quién?`}
+              aria-label={`Nombre del pedido ${p.idx + 1}`} maxLength={30} />
+            <b>{money(p.sub)}</b>
           </div>
-          <Qty small value={l.qty} min={0} onChange={q => setQty(i, q)} />
+          {p.lines.length ? p.lines.map(lineRow) : <p className="hint" style={{ margin: '8px 0' }}>Aún sin productos.</p>}
+          <div className="cg-a">
+            <button className="link" onClick={() => addHere(p.g.id)}>＋ Agregar productos aquí</button>
+            <button className="link danger" onClick={() => removeGroup(p)}>Quitar pedido</button>
+          </div>
         </div>
       ))}
+      <button className="btn block ghost" style={{ marginTop: 12 }} onClick={addGroup}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><IcoUser size={17} />Agregar otro pedido (para otra persona)</span>
+      </button>
       <Totals sub={sub} env={mode === 'pickup' ? 0 : null} iva={0} total={sub} type={mode} />
       <p className="hint">Si necesitas factura, se agrega IVA (16%). Lo eliges en el siguiente paso.</p>
       <button className="btn block" disabled={!open} onClick={onCheckout}>{open ? 'Continuar' : 'Ahora estamos cerrados'}</button>
@@ -918,7 +1016,7 @@ function LocationCard({ value, onChange, center }) {
 }
 
 /* ═══ Checkout ═══════════════════════════════════════════════════════ */
-function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmit, sending }) {
+function CheckoutView({ cfg, open, mode, setMode, cart, groups, profile, onBack, onSubmit, sending }) {
   const [f, setF] = useState(() => ({
     name: profile.name || '', phone: profile.phone || '', address: profile.address || '', addressRef: profile.addressRef || '',
     when: 'asap', time: '', pay: 'efectivo', cash: '', invoice: false, note: '',
@@ -1033,12 +1131,7 @@ function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmi
 
       <div className="card">
         <h4>Resumen</h4>
-        {cart.map(l => (
-          <div key={l.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14, padding: '3px 0' }}>
-            <span>{l.qty}× {l.title}{l.note ? <span className="muted"> — {l.note}</span> : null}<LineDetails l={l} /></span>
-            <span style={{ whiteSpace: 'nowrap' }}>{money(l.price * l.qty)}</span>
-          </div>
-        ))}
+        <ItemLines items={cartWithGroups(cart, groups)} keyOf={l => l.key} />
         <Totals sub={sub} env={del ? null : 0} iva={iva} total={total} type={mode} />
       </div>
 
@@ -1247,15 +1340,17 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
       )}
 
       {isTransfer(o) && accepted && !finished && <TransferPanel o={o} cfg={cfg} total={t.total} />}
+      {isTransfer(o) && o.status === 'delivered' && (
+        ['pending', 'not_reflected', 'review'].includes(o.payStatus)
+          ? <div className="notice info" style={{ marginBottom: 14 }}><b>Tu pago aún no está confirmado.</b> Ya recibiste tu pedido; en cuanto veamos tu transferencia en nuestra cuenta te avisamos aquí.</div>
+          : o.payStatus === 'confirmed' ? <div className="notice ok" style={{ marginBottom: 14 }}>Pago por transferencia confirmado. ¡Gracias!</div>
+          : o.payStatus === 'unpaid' ? <div className="notice warn" style={{ marginBottom: 14 }}>No vemos tu transferencia en nuestra cuenta. Escríbenos para aclararlo.</div>
+          : null
+      )}
 
       <div className="card">
         <h4>Tu pedido</h4>
-        {(o.items || []).map((l, i) => (
-          <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 14, padding: '3px 0' }}>
-            <span>{l.qty}× {l.title || l.itemName}{l.note ? <span className="muted"> — {l.note}</span> : null}<LineDetails l={l} /></span>
-            <span style={{ whiteSpace: 'nowrap' }}>{money(l.price * l.qty)}</span>
-          </div>
-        ))}
+        <ItemLines items={o.items} />
         <Totals {...t} type={o.type} pendingEnv={!accepted} />
         {priceChanged && <p className="hint">El restaurante actualizó algún precio; el total ya lo incluye.</p>}
         {o.payment?.method === 'efectivo' && o.payment.cashAmount > 0 && (
@@ -1318,6 +1413,8 @@ function App() {
   const [view, setView] = useState(parseHash);
   const [mode, setMode] = useStored('xo_mode', 'delivery');
   const [cart, setCart] = useStored('xo_cart', []);
+  const [groups, setGroups] = useStored('xo_groups', DEFAULT_GROUPS);
+  const [curGroup, setCurGroup] = useStored('xo_gcur', 'g1');
   const [profile, setProfile] = useStored('xo_profile', {});
   const [myIds, setMyIds] = useStored('xo_orders', [], !api?.demo);
   const [sheet, setSheet] = useState(null);       // {kind:'item', id} | {kind:'cart'}
@@ -1370,10 +1467,13 @@ function App() {
   const cartCount = cart.reduce((s, l) => s + l.qty, 0);
   const cartSub = cart.reduce((s, l) => s + l.price * l.qty, 0);
   const activeCount = myIds.map(id => orders[id]).filter(o => o && ACTIVE_STATUSES.includes(o.status)).length;
+  const gIdx = Math.max(0, groups.findIndex(g => g.id === curGroup));
+  const curG = groups[gIdx] || groups[0];
+  const curLabel = groups.length > 1 ? groupLabel(curG, gIdx) : '';
 
   const addToCart = (it, qty, note, custom) => {
     const line = { key: it.id + '|' + Date.now(), id: it.id, full: it.full, title: it.title,
-      basePrice: it.p, extraCost: custom ? custom.extraCost : 0, price: it.p + (custom ? custom.extraCost : 0), qty, note,
+      group: curG.id, basePrice: it.p, extraCost: custom ? custom.extraCost : 0, price: it.p + (custom ? custom.extraCost : 0), qty, note,
       choices: custom ? custom.choices : [], removed: custom ? custom.removed : [], extras: custom ? custom.extras : [],
       ...(custom && Array.isArray(custom.included) ? { conTodo: !!custom.conTodo, included: custom.included } : {}) };
     setCart(c => {
@@ -1382,7 +1482,7 @@ function App() {
       return [...c, line];
     });
     setSheet(null);
-    say(`✓ ${it.title} agregado`);
+    say(`✓ ${it.title} agregado${curLabel ? ' a ' + curLabel : ''}`);
   };
 
   const submit = f => {
@@ -1402,12 +1502,16 @@ function App() {
       location: del && validLoc(f.location)
         ? { lat: f.location.lat, lng: f.location.lng, accuracy: f.location.accuracy ?? null, source: f.location.source || 'pin' }
         : null,
-      items: cart.map(l => ({ itemId: l.id, itemName: l.full, title: l.title, price: l.price, qty: l.qty, note: l.note || '',
+      items: cartWithGroups(cart, groups).map(l => ({ itemId: l.id, itemName: l.full, title: l.title, price: l.price, qty: l.qty, note: l.note || '',
+        ...(l.groupName ? { groupName: l.groupName, groupIdx: l.groupIdx } : {}),
         basePrice: l.basePrice ?? l.price, extraCost: l.extraCost || 0,
         choices: l.choices || [], removed: l.removed || [], extras: l.extras || [],
         ...(Array.isArray(l.included) ? { conTodo: !!l.conTodo, included: l.included } : {}) })),
       subtotal, menuVersion: MENU_VERSION, clientVersion: APP_VERSION,
     };
+    // Varios pedidos con productos: se manda la lista de nombres (para empacar por persona).
+    const gp = splitCart(cart, groups).filter(p => p.lines.length);
+    if (gp.length > 1) data.groups = gp.map(p => p.label);
     setSending(true);
     const cartCopy = cart;
     let res;
@@ -1416,13 +1520,14 @@ function App() {
     setProfile(pr => ({ name: data.customer.name, phone: f.phone.trim(), address: f.address.trim(), addressRef: f.addressRef.trim(),
       location: del ? (data.location || null) : (pr.location || null) }));
     setMyIds(ids => [res.id, ...ids.filter(x => x !== res.id)].slice(0, 30));
-    setCart([]);
+    const groupsCopy = groups;
+    setCart([]); setGroups(DEFAULT_GROUPS); setCurGroup('g1');
     setSending(false);
     go('track', res.id);
     res.done.catch(e => {
       console.error('[Xocoxtly] envío:', e);
       setMyIds(ids => ids.filter(x => x !== res.id));
-      setCart(cartCopy);
+      setCart(cartCopy); setGroups(groupsCopy);
       go('checkout');
       say('No pudimos enviar tu pedido. Revisa tu conexión e intenta de nuevo.');
     });
@@ -1430,6 +1535,8 @@ function App() {
 
   const repeat = o => {
     const lines = [], missing = [];
+    const names = [...new Set((o.items || []).map(l => l.groupName || ''))];
+    const gs = names.length > 1 || names[0] ? names.map((n, i) => ({ id: 'r' + i, name: n })) : DEFAULT_GROUPS;
     (o.items || []).forEach(l => {
       const it = ITEM_BY_ID[l.itemId];
       if (it && itemState(it, cfg, today).ok) {
@@ -1437,13 +1544,13 @@ function App() {
         const cur = (CUSTOM_BY_ID[it.id] || {}).extras || [];
         const extras = (l.extras || []).map(e => cur.find(x => x.id === e.id)).filter(Boolean).map(e => ({ id: e.id, name: e.name, cost: e.cost }));
         const extraCost = extras.reduce((s, e) => s + e.cost, 0);
-        lines.push({ key: it.id + '|' + Math.random(), id: it.id, full: it.full, title: it.title, basePrice: it.p, extraCost,
+        lines.push({ key: it.id + '|' + Math.random(), group: gs[Math.max(0, names.indexOf(l.groupName || ''))].id, id: it.id, full: it.full, title: it.title, basePrice: it.p, extraCost,
           price: it.p + extraCost, qty: l.qty, note: l.note || '', choices: l.choices || [], removed: l.removed || [], extras,
           ...(Array.isArray(l.included) ? { conTodo: !!l.conTodo, included: l.included } : {}) });
       }
       else missing.push(l.title || l.itemName);
     });
-    setCart(lines); setMode(o.type);
+    setCart(lines); setGroups(gs); setCurGroup(gs[0].id); setMode(o.type);
     go('menu');
     if (lines.length) setSheet({ kind: 'cart' });
     if (missing.length) say(`Hoy no hay: ${missing.join(', ')}`);
@@ -1475,7 +1582,7 @@ function App() {
         )}
         {view.name === 'checkout' && (
           cart.length
-            ? <CheckoutView cfg={cfg} open={open} mode={mode} setMode={setMode} cart={cart} profile={profile}
+            ? <CheckoutView cfg={cfg} open={open} mode={mode} setMode={setMode} cart={cart} groups={groups} profile={profile}
                 sending={sending} onBack={() => go('menu')} onSubmit={submit} />
             : <div className="empty"><div className="e">🛒</div>Tu pedido está vacío.<button className="btn block" onClick={() => go('menu')}>Ver el menú</button></div>
         )}
@@ -1489,13 +1596,14 @@ function App() {
 
       {view.name === 'menu' && cartCount > 0 && !sheet && (
         <button className="cartbar" onClick={() => setSheet({ kind: 'cart' })}>
-          <span className="l">{cartCount} producto{cartCount === 1 ? '' : 's'} · {money(cartSub)}</span>
+          <span className="l">{cartCount} producto{cartCount === 1 ? '' : 's'} · {money(cartSub)}
+            {curLabel && <small className="cb-g">Agregando a: {curLabel}</small>}</span>
           <span className="go">Ver pedido <IcoArrow size={16} /></span>
         </button>
       )}
-      {sheetItem && <ItemSheet it={sheetItem} cfg={cfg} today={today} onAdd={addToCart} onClose={() => setSheet(null)} />}
+      {sheetItem && <ItemSheet it={sheetItem} cfg={cfg} today={today} onAdd={addToCart} onClose={() => setSheet(null)} groupName={curLabel} />}
       {sheet?.kind === 'cart' && cart.length > 0 && (
-        <CartSheet cart={cart} setCart={setCart} mode={mode} open={open}
+        <CartSheet cart={cart} setCart={setCart} groups={groups} setGroups={setGroups} curGroup={curG.id} setCurGroup={setCurGroup} say={say} mode={mode} open={open}
           onCheckout={() => go('checkout')} onClose={() => setSheet(null)} />
       )}
       <Toast msg={toast} />
