@@ -48,7 +48,7 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 /* ═══ Google Maps (pin de ubicación del cliente) ═══════════════════════
    Llave de navegador restringida a los dominios de la app y a "Maps JavaScript API".
    Mientras diga AQUI_…, el mapa se oculta y solo se ofrece la ubicación por GPS.     */
-const GMAPS_KEY = 'AQUI_TU_LLAVE_DE_GOOGLE_MAPS';
+const GMAPS_KEY = 'AIzaSyC_y5rW73qpktz2Cw13-Pc9mx0SeAiJERc';
 const MAPS_ENABLED = !GMAPS_KEY.startsWith('AQUI_');
 const FALLBACK_CENTER = { lat: 18.75, lng: -99.07 };   // Morelos; el POS guarda el punto exacto del restaurante en config
 
@@ -144,14 +144,30 @@ function isStoreOpen(cfg) {
 }
 
 /* ═══ Estados del pedido (los escribe el POS) ═══════════════════════════ */
-const ACTIVE_STATUSES = ['pending', 'accepting', 'accepted', 'preparing', 'quality_check', 'ready', 'on_the_way', 'arrived'];
+const ACTIVE_STATUSES = ['pending', 'accepting', 'awaiting_payment', 'accepted', 'preparing', 'quality_check', 'ready', 'on_the_way', 'arrived'];
 const STEP_IDX = { pending: 0, accepting: 0, accepted: 1, preparing: 2, quality_check: 3, ready: 4, on_the_way: 4 };
 // A domicilio hay un paso más ("Llegó tu pedido") que para recoger.
 const stepIndex = o => o.status === 'arrived' ? 5
   : o.status === 'delivered' ? (o.type === 'pickup' ? 5 : 6)
   : (STEP_IDX[o.status] ?? 0);
+const isTransfer = o => !!(o && o.payment && o.payment.method === 'transferencia');
+// Barra de avance: con transferencia hay un paso más ("Pago") entre Aceptado y Cocina.
+function progressSteps(o) {
+  const del = o.type === 'delivery';
+  const steps = del ? ['Recibido', 'Aceptado', 'Cocina', 'Calidad', 'En camino', 'Llegó', 'Entregado']
+                    : ['Recibido', 'Aceptado', 'Cocina', 'Calidad', 'Listo', 'Entregado'];
+  const base = stepIndex(o);
+  if (!isTransfer(o)) return { steps, idx: base };
+  steps.splice(2, 0, 'Pago');
+  if (o.status === 'awaiting_payment') return { steps, idx: 2 };
+  if (o.status === 'pending' || o.status === 'accepting') return { steps, idx: 0 };
+  if (o.status === 'accepted') return { steps, idx: 3 };
+  return { steps, idx: base + 1 };
+}
 function statusLabel(o) {
   switch (o.status) {
+    case 'awaiting_payment':
+      return o.payStatus === 'review' ? 'Verificando tu pago' : o.payStatus === 'mismatch' ? 'Revisa tu comprobante' : 'Esperando tu pago';
     case 'pending': case 'accepting': return 'Por confirmar';
     case 'accepted':   return 'Confirmado';
     case 'preparing':  return 'En preparación';
@@ -169,7 +185,10 @@ function headline(o) {
   switch (o.status) {
     case 'pending': case 'accepting':
       return o._pending ? 'Enviando tu pedido…' : 'Esperando confirmación del restaurante';
-    case 'accepted':   return '¡Pedido confirmado!';
+    case 'awaiting_payment':
+      return o.payStatus === 'review' ? 'Estamos verificando tu pago'
+        : o.payStatus === 'mismatch' ? 'Tu comprobante no coincide' : '¡Pedido aceptado! Ya puedes transferir';
+    case 'accepted':   return isTransfer(o) && o.payStatus === 'confirmed' ? '¡Pago confirmado!' : '¡Pedido confirmado!';
     case 'preparing':  return 'Estamos preparando tu pedido';
     case 'quality_check': return 'Estamos revisando que todo esté perfecto';
     case 'ready':      return o.type === 'pickup' ? '¡Tu pedido está listo! Pasa por él' : 'Tu pedido pasó la revisión y sale pronto';
@@ -184,6 +203,10 @@ function headline(o) {
 function subline(o) {
   switch (o.status) {
     case 'pending': case 'accepting': return 'En cuanto el restaurante lo confirme, te avisamos aquí.';
+    case 'awaiting_payment':
+      return o.payStatus === 'review' ? 'En cuanto confirmemos el depósito, tu pedido entra a cocina.'
+        : o.payStatus === 'mismatch' ? (o.payMismatchReason ? `Motivo: ${o.payMismatchReason}. ` : '') + 'Sube otro comprobante para continuar.'
+        : 'Tu pedido entra a cocina en cuanto confirmemos tu transferencia.';
     case 'accepted':   return 'Ya lo tenemos. En unos momentos entra a cocina.';
     case 'preparing':  return 'Cocina está trabajando en tu pedido.';
     case 'quality_check': return o.type === 'pickup' ? 'Cocina ya lo terminó. Revisamos presentación y empaque.' : 'Cocina ya lo terminó. En cuanto pase la revisión, sale a tu casa.';
@@ -219,9 +242,13 @@ const IcoFire    = p => <Ico {...p} d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2
 const IcoBike    = p => <Ico {...p}><circle cx="6" cy="17" r="3" /><circle cx="18" cy="17" r="3" /><path d="M6 17h5l3-7h3M14 10l-2-3H9" /></Ico>;
 const IcoHome    = p => <Ico {...p} d="M4 11l8-7 8 7v9H4zM10 20v-5h4v5" />;
 const IcoX       = p => <Ico {...p} d="M6 6l12 12M18 6L6 18" />;
+const IcoCash    = p => <Ico {...p}><rect x="3" y="6" width="18" height="12" rx="2" /><circle cx="12" cy="12" r="2.5" /><path d="M6.5 9.5v.01M17.5 14.5v.01" /></Ico>;
+const IcoCopy    = p => <Ico {...p}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h8" /></Ico>;
+const IcoUpload  = p => <Ico {...p} d="M12 16V4M7 9l5-5 5 5M4 20h16" />;
 const IcoTick    = p => <Ico {...p} sw={p.sw || 2.2} d="M5 12.5l4.5 4.5L19 7.5" />;
 function statusIcon(o) {
   switch (o.status) {
+    case 'awaiting_payment': return <IcoCash size={22} />;
     case 'pending': case 'accepting': case 'accepted': return <IcoClock size={22} />;
     case 'preparing': return <IcoFire size={22} />;
     case 'quality_check': return <IcoCheck size={22} />;
@@ -294,6 +321,13 @@ function makeFirebaseApi() {
       const done = ref.set({ ...data, createdAt: ts(), updatedAt: ts() });
       return { id: ref.id, done };
     },
+    // Comprobante de transferencia: va en su propio documento (la imagen pesa) y el pedido
+    // solo cambia a "verificando". El POS es quien confirma el pago.
+    async uploadProof(o, proof) {
+      const n = (+o.proofCount || 0) + 1;
+      await db.collection('payment_proofs').doc(o.id).set({ ...proof, n, orderCode: o.code, uploadedAt: ts() });
+      await db.collection(ORDERS_COL).doc(o.id).update({ payStatus: 'review', proofCount: n, proofAt: ts(), updatedAt: ts() });
+    },
     watchOrder(id, cb) {
       return db.collection(ORDERS_COL).doc(id).onSnapshot(
         s => cb(s.exists ? { id: s.id, ...s.data({ serverTimestamps: 'estimate' }), _pending: s.metadata.hasPendingWrites } : null),
@@ -305,7 +339,8 @@ function makeFirebaseApi() {
 function makeDemoApi() {
   const orders = {}, subs = {};
   const cfg = { ...DEFAULT_CFG, opensAt: '00:00', closesAt: '23:59', whatsapp: '',
-    transferInfo: 'Banco de ejemplo · CLABE 000 000 00000000000 0 · A nombre de Xocoxtly',
+    transferInfo: 'Si prefieres, también puedes enviarnos el comprobante por WhatsApp.',
+    bankName: 'Banco de ejemplo', clabe: '012180001234567891', bankHolder: 'Xocoxtly', payWindowMin: 15,
     notice: 'Hoy: café de olla de cortesía en pedidos mayores a $200', soldOut: ['ju07', 'ju08'],
     special: { active: true, id: 'esp_demo', name: 'Enfrijoladas de cecina', price: 95,
       ingredients: ['Cecina', 'Frijoles', 'Crema', 'Queso', 'Cebolla'], extras: [{ name: 'Aguacate', cost: 10 }, { name: 'Huevo', cost: 10 }] } };
@@ -322,9 +357,14 @@ function makeDemoApi() {
       const del = data.type === 'delivery';
       const env = del ? 30 : 0, sub = data.subtotal;
       const iva = data.invoice ? round2((sub + env) * IVA_RATE) : 0;
+      const totals = { deliveryCost: env, ivaApplied: !!data.invoice, finalSubtotal: sub, finalTotal: round2(sub + env + iva) };
+      if (data.payment && data.payment.method === 'transferencia') {
+        // Demo: se queda esperando el comprobante; al subirlo, el "asesor" lo confirma en 5 s.
+        setTimeout(() => patch(id, { status: 'awaiting_payment', payStatus: 'awaiting', payDeadline: Date.now() + 15 * 60000, ...totals }), 3000);
+        return { id, done: Promise.resolve() };
+      }
       const plan = [
-        [4000, { status: 'accepted', orderNumber: String(seq++).padStart(3, '0'), deliveryCost: env,
-                 ivaApplied: !!data.invoice, finalSubtotal: sub, finalTotal: round2(sub + env + iva) }],
+        [4000, { status: 'accepted', orderNumber: String(seq++).padStart(3, '0'), ...totals }],
         [6000, { status: 'preparing' }],
         [6000, { status: 'quality_check' }],
         [6000, { status: 'ready' }],
@@ -333,6 +373,14 @@ function makeDemoApi() {
       ];
       let t = 0; plan.forEach(([ms, p]) => { t += ms; setTimeout(() => patch(id, p), t); });
       return { id, done: Promise.resolve() };
+    },
+    async uploadProof(o, proof) {
+      patch(o.id, { payStatus: 'review', proofCount: (+o.proofCount || 0) + 1, _proof: proof.image });
+      setTimeout(() => {
+        patch(o.id, { status: 'accepted', payStatus: 'confirmed', orderNumber: String(seq++).padStart(3, '0') });
+        [[6000, { status: 'preparing' }], [6000, { status: 'quality_check' }], [6000, { status: 'ready' }]]
+          .reduce((t, [ms, p]) => { setTimeout(() => patch(o.id, p), t + ms); return t + ms; }, 0);
+      }, 5000);
     },
     watchOrder(id, cb) {
       (subs[id] || (subs[id] = new Set())).add(cb);
@@ -372,9 +420,11 @@ function useMyOrders(ids, onChange) {
     const unsubs = ids.slice(0, MAX_TRACKED).map(id => api.watchOrder(id, doc => {
       setMap(m => ({ ...m, [id]: doc }));
       if (!doc) return;
+      // También avisa cuando cambia el pago (confirmado, no coincide), salvo el envío del propio cliente.
+      const now = doc.status + '|' + (doc.payStatus || '');
       const before = prev.current[id];
-      prev.current[id] = doc.status;
-      if (before && before !== doc.status) cbRef.current(doc);
+      prev.current[id] = now;
+      if (before && before !== now && doc.payStatus !== 'review') cbRef.current(doc);
     }));
     return () => unsubs.forEach(u => { try { u(); } catch {} });
   }, [key]);
@@ -989,6 +1039,134 @@ function CheckoutView({ cfg, open, mode, setMode, cart, profile, onBack, onSubmi
 }
 
 /* ═══ Seguimiento ════════════════════════════════════════════════════ */
+/* ═══ Pago por transferencia ═══════════════════════════════════════════ */
+const transferConcept = o => `Pago de ${o.code}`;
+async function copyToClipboard(t) {
+  try { await navigator.clipboard.writeText(t); return true; }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
+    ta.remove(); return ok;
+  }
+}
+function CopyRow({ label, value, shown, big }) {
+  const [ok, setOk] = useState(false);
+  return (
+    <div className={'cprow' + (big ? ' big' : '')}>
+      <div className="tx"><small>{label}</small><b>{shown || value}</b></div>
+      <button className="cpbtn" aria-label={`Copiar ${label.toLowerCase()}`}
+        onClick={async () => { if (await copyToClipboard(value)) { setOk(true); setTimeout(() => setOk(false), 1500); } }}>
+        {ok ? <><IcoTick size={15} /> Copiado</> : <><IcoCopy size={15} /> Copiar</>}
+      </button>
+    </div>
+  );
+}
+// Comprime la captura del comprobante para que quepa en Firestore (≈ 500 KB) y se siga leyendo bien.
+async function compressProof(file) {
+  if (!file || !/^image\//.test(file.type)) throw new Error('Sube una imagen: una captura de pantalla o una foto del comprobante.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('No pudimos abrir esa imagen.')); i.src = url; });
+    for (const maxW of [1080, 900, 760]) {
+      const sc = Math.min(1, maxW / img.naturalWidth, 2600 / img.naturalHeight);
+      const w = Math.round(img.naturalWidth * sc), h = Math.round(img.naturalHeight * sc);
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h); cx.drawImage(img, 0, 0, w, h);
+      for (const q of [0.85, 0.75, 0.65]) {
+        let d = cv.toDataURL('image/webp', q);
+        if (!d.startsWith('data:image/webp')) d = cv.toDataURL('image/jpeg', q);
+        if (d.length <= 700000) return { image: d, width: w, height: h };
+      }
+    }
+    throw new Error('La imagen es muy pesada. Prueba con una captura de pantalla del comprobante.');
+  } finally { URL.revokeObjectURL(url); }
+}
+const clockOf = ms => new Date(ms).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
+const fmtClabe = c => String(c || '').replace(/(\d{3})(\d{3})(\d{11})(\d)/, '$1 $2 $3 $4');
+
+function TransferPanel({ o, cfg, total }) {
+  const [draft, setDraft] = useState(null);
+  const [rastreo, setRastreo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const fileRef = useRef(null);
+  const waiting = o.status === 'awaiting_payment';
+  const review = waiting && o.payStatus === 'review';
+  const clabe = String(cfg.clabe || '').replace(/\D/g, '');
+  const pick = async e => {
+    const f = e.target.files && e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    setErr(''); setBusy(true);
+    try { setDraft(await compressProof(f)); } catch (x) { setErr(x.message); }
+    setBusy(false);
+  };
+  const send = async () => {
+    setBusy(true); setErr('');
+    try {
+      await api.uploadProof(o, { ...draft, rastreo: rastreo.trim().toUpperCase().slice(0, 40) });
+      setDraft(null); setRastreo('');
+    } catch (x) { setErr('No se pudo enviar el comprobante. Revisa tu conexión e intenta de nuevo.'); }
+    setBusy(false);
+  };
+
+  // Ya en cocina: solo el estado del pago.
+  if (!waiting) {
+    if (o.payStatus === 'confirmed') return <div className="notice ok" style={{ marginBottom: 14 }}>Pago por transferencia confirmado. ¡Gracias!</div>;
+    if (o.payStatus === 'pending' || o.payStatus === 'review') return <div className="notice info" style={{ marginBottom: 14 }}>Ya estamos preparando tu pedido mientras terminamos de verificar tu transferencia.</div>;
+    return null;
+  }
+
+  return (
+    <div className="card paycard">
+      {!review && (
+        <>
+          <h4>Transfiere y sube tu comprobante</h4>
+          {o.payDeadline && <p className="hint" style={{ marginTop: 2 }}>Envíalo antes de las <b>{clockOf(o.payDeadline)}</b> para que preparemos tu pedido.</p>}
+          <CopyRow big label="Monto exacto" value={total.toFixed(2)} shown={money(total)} />
+          {clabe && <CopyRow label="CLABE" value={clabe} shown={fmtClabe(clabe)} />}
+          <CopyRow label="Concepto" value={transferConcept(o)} />
+          {(cfg.bankName || cfg.bankHolder) && (
+            <div className="cpinfo">
+              {cfg.bankName && <div><small>Banco</small><b>{cfg.bankName}</b></div>}
+              {cfg.bankHolder && <div><small>A nombre de</small><b>{cfg.bankHolder}</b></div>}
+            </div>
+          )}
+          {!clabe && !cfg.transferInfo && <p className="hint">Te compartimos los datos bancarios por WhatsApp.</p>}
+          {cfg.transferInfo && <p className="hint" style={{ whiteSpace: 'pre-line' }}>{cfg.transferInfo}</p>}
+        </>
+      )}
+
+      {review && !draft && (
+        <div className="review">
+          <IcoCheck size={22} />
+          <div><b>Recibimos tu comprobante</b><small>Lo estamos verificando con el banco. Aquí verás cuando quede confirmado.</small></div>
+        </div>
+      )}
+
+      <input ref={fileRef} type="file" accept="image/*" onChange={pick} style={{ display: 'none' }} />
+      {draft ? (
+        <div className="proof-draft">
+          <img src={draft.image} alt="Vista previa de tu comprobante" />
+          <label className="lbl" style={{ marginTop: 12 }}>Clave de rastreo <em>(opcional, nos ayuda a encontrarlo más rápido)</em></label>
+          <input value={rastreo} onChange={e => setRastreo(e.target.value)} placeholder="Ej. MBAN01002612200041234567" maxLength={40} autoCapitalize="characters" />
+          <div className="actions">
+            <button className="btn ghost" onClick={() => setDraft(null)} disabled={busy} style={{ flex: '0 0 auto' }}>Cambiar</button>
+            <button className="btn" onClick={send} disabled={busy}>{busy ? 'Enviando…' : 'Enviar comprobante'}</button>
+          </div>
+        </div>
+      ) : (
+        <button className={'btn block' + (review ? ' ghost' : '')} style={{ marginTop: 12 }} disabled={busy} onClick={() => fileRef.current && fileRef.current.click()}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><IcoUpload size={18} />{busy ? 'Preparando imagen…' : review ? 'Enviar otro comprobante' : 'Subir comprobante'}</span>
+        </button>
+      )}
+      {err && <p className="err">{err}</p>}
+      {cfg.whatsapp && !draft && (
+        <a className="walink" target="_blank" rel="noopener" href={waLink(cfg.whatsapp, `Hola, tengo una duda con el pago de mi pedido ${o.code}.`)}>¿Problemas para pagar? Escríbenos por WhatsApp</a>
+      )}
+    </div>
+  );
+}
+
 function TrackView({ o, cfg, onBack, onRepeat }) {
   const [perm, setPerm] = useState(() => ('Notification' in window) ? Notification.permission : 'unsupported');
   if (o === undefined) return <div className="empty"><div className="e">⏳</div>Cargando tu pedido…</div>;
@@ -999,12 +1177,9 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
   const del = o.type === 'delivery';
   const t = orderTotals(o);
   const accepted = !['pending', 'accepting', 'rejected'].includes(o.status) && o.status !== 'cancelled';
-  const idx = stepIndex(o);
   const finished = ['delivered', 'rejected', 'cancelled'].includes(o.status);
   // Leyendas cortas para que quepan debajo de cada segmento de la barra.
-  const steps = del
-    ? ['Recibido', 'Aceptado', 'Cocina', 'Calidad', 'En camino', 'Llegó', 'Entregado']
-    : ['Recibido', 'Aceptado', 'Cocina', 'Calidad', 'Listo', 'Entregado'];
+  const { steps, idx } = progressSteps(o);
   const n = steps.length;
   const cur = o.status === 'delivered' ? n - 1 : idx;
   const tagPos = cur <= 1 ? 's' : cur >= n - 2 ? 'e' : 'c';
@@ -1022,7 +1197,7 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
         </div>
       </div>
 
-      <div className={'status-card' + (bad ? ' bad' : '')} role="status">
+      <div className={'status-card' + (bad || (o.status === 'awaiting_payment' && o.payStatus === 'mismatch') ? ' bad' : '')} role="status">
         <div className="hd"><span className="i">{statusIcon(o)}</span><span>{statusLabel(o)}</span></div>
         <h2>{headline(o)}</h2>
         {bad
@@ -1057,17 +1232,7 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
         </div>
       )}
 
-      {o.payment?.method === 'transferencia' && accepted && !finished && (
-        <div className="card">
-          <h4>Datos para transferir</h4>
-          <p style={{ fontSize: 14, marginTop: 6, whiteSpace: 'pre-line', lineHeight: 1.45 }}>
-            {cfg.transferInfo || 'Te compartimos los datos por WhatsApp.'}
-          </p>
-          <p className="hint">Monto: <b>{money(t.total)}</b> · Concepto: <b>{o.code}</b></p>
-          {cfg.whatsapp && <a className="btn block ghost" style={{ textAlign: 'center', textDecoration: 'none' }} target="_blank" rel="noopener"
-            href={waLink(cfg.whatsapp, `Hola, envío el comprobante de mi pedido ${o.code}.`)}>Enviar comprobante por WhatsApp</a>}
-        </div>
-      )}
+      {isTransfer(o) && accepted && !finished && <TransferPanel o={o} cfg={cfg} total={t.total} />}
 
       <div className="card">
         <h4>Tu pedido</h4>
