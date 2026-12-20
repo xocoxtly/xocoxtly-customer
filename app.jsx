@@ -48,7 +48,7 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 /* ═══ Google Maps (pin de ubicación del cliente) ═══════════════════════
    Llave de navegador restringida a los dominios de la app y a "Maps JavaScript API".
    Mientras diga AQUI_…, el mapa se oculta y solo se ofrece la ubicación por GPS.     */
-const GMAPS_KEY = 'AQUI_TU_LLAVE_DE_GOOGLE_MAPS';
+const GMAPS_KEY = 'AIzaSyC_y5rW73qpktz2Cw13-Pc9mx0SeAiJERc';
 const MAPS_ENABLED = !GMAPS_KEY.startsWith('AQUI_');
 const FALLBACK_CENTER = { lat: 18.75, lng: -99.07 };   // Morelos; el POS guarda el punto exacto del restaurante en config
 
