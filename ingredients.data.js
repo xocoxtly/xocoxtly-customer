@@ -78,7 +78,8 @@ const LICUADO   = { label: 'Sabor', options: ['Amaranto', 'Avena', 'Chocolate', 
 // Reglas: la primera que coincide gana. base: 'auto' = se toma de la descripción del menú.
 const RULES = [
   // Maíz
-  { sub: 'Chilaquiles Verdes o Rojos', choices: [SALSA], base: ['Cebolla', 'Crema', 'Queso'], extras: X.chilaquiles },
+  // conTodo: primero se elige la salsa; luego "Con todo" o el cliente escoge uno por uno sus ingredientes.
+  { sub: 'Chilaquiles Verdes o Rojos', choices: [SALSA], base: ['Cebolla', 'Crema', 'Queso'], extras: X.chilaquiles, conTodo: true },
   { ids: ['ma16', 'ma17', 'ma18', 'ma19'], base: 'auto', extras: X.tacos },
   { ids: ['ma20'], choices: [SALSA_F, { label: 'Relleno', options: ['Pollo', 'Jamón', 'Quesillo'] }], base: [], extras: X.tacos },
   { ids: ['ma21', 'ma22', 'ma24'], choices: [RELLENO], base: ['Cebolla', 'Crema', 'Queso'], extras: X.enchiladas },
@@ -152,7 +153,7 @@ export function parseBase(desc) {
   return out;
 }
 
-// Devuelve { choices, base, extras:[{id,name,cost}] } o null si el producto no se personaliza.
+// Devuelve { choices, base, extras:[{id,name,cost}], conTodo } o null si el producto no se personaliza.
 export function customFor(it) {
   const r = RULES.find(r =>
     (r.ids && r.ids.includes(it.id)) ||
@@ -163,5 +164,5 @@ export function customFor(it) {
   const extras = (r.extras || []).map(id => ({ id, ...EXTRA_CATALOG[id] })).filter(e => e.name);
   const choices = r.choices || [];
   if (!base.length && !extras.length && !choices.length) return null;
-  return { choices, base, extras };
+  return { choices, base, extras, conTodo: !!r.conTodo && base.length > 0 };
 }

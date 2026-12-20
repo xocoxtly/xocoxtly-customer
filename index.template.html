@@ -201,6 +201,23 @@ input:focus,select:focus,textarea:focus{border-color:var(--lime);box-shadow:0 0 
 .ldet .choice{color:var(--ink);font-weight:600}
 .ldet .removed{color:var(--red)}
 .ldet .extra{color:var(--amber);font-weight:600}
+.locked{margin-top:16px;padding:12px 14px;border-radius:14px;background:#efeee8;color:var(--brown-m);font-size:13.5px;line-height:1.4}
+.todo{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px 14px;border-radius:16px;border:1.5px solid var(--line);background:#fff}
+.todo.on{border-color:var(--ink);background:var(--lime-xl)}
+.todo .box{width:24px;height:24px;flex:none;border-radius:8px;border:1.8px solid #c9c8c0;display:grid;place-items:center;color:#fff}
+.todo.on .box{background:var(--ink);border-color:var(--ink)}
+.todo .tx{display:flex;flex-direction:column;min-width:0}
+.todo .tx b{font-size:15.5px}
+.todo .tx small{font-size:12.5px;color:var(--brown-m)}
+.pill.pick svg{color:var(--brown-m)}
+.pill.pick.on{background:var(--lime-xl);border-color:#d6e5ae;color:var(--ink);font-weight:600}
+.pill.pick.on svg{color:var(--lime-d)}
+.special{display:flex;flex-direction:column;gap:6px;width:100%;text-align:left;margin:0 0 14px;padding:16px;border-radius:22px;background:#fff;border:2px solid var(--lime);box-shadow:var(--shadow)}
+.special .badge{display:inline-flex;align-self:flex-start;align-items:center;gap:5px;background:var(--ink);color:#c3dd7a;border-radius:20px;padding:4px 10px;font-size:11.5px;font-weight:600;letter-spacing:.3px}
+.special b{font-size:19px;font-weight:700;line-height:1.2;overflow-wrap:anywhere}
+.special small{font-size:13px;color:var(--brown-m);line-height:1.35}
+.special .foot-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px}
+.special.off{opacity:.6}
 .greet{background:var(--ink);color:#fff;border-radius:24px;padding:20px;display:flex;gap:14px;align-items:center;margin:4px 0 14px}
 .greet .tx{flex:1;min-width:0}
 .greet small{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;letter-spacing:.4px;color:#c3dd7a;text-transform:uppercase}

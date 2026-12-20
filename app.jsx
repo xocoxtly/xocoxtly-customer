@@ -86,11 +86,38 @@ MENU.forEach(c => c.items.forEach(i => { ITEM_BY_ID[i.id] = { ...i, cat: c }; })
 const CUSTOM_BY_ID = {};
 Object.values(ITEM_BY_ID).forEach(it => { const c = customFor(it); if (c) CUSTOM_BY_ID[it.id] = c; });
 
+// Platillo especial del día: lo captura el asesor en el POS (config/online_store.special).
+// Se registra junto al menú para que funcione igual que cualquier otro platillo.
+let SPECIAL_ID = null;
+function syncSpecial(cfg) {
+  const sp = cfg && cfg.special;
+  const ok = !!(sp && sp.active && sp.id && sp.name && +sp.price > 0);
+  const sig = ok ? JSON.stringify([sp.id, sp.name, sp.price, sp.ingredients, sp.extras]) : null;
+  if (sig === syncSpecial.sig) return ok ? ITEM_BY_ID[sp.id] : null;
+  syncSpecial.sig = sig;
+  if (SPECIAL_ID) { delete ITEM_BY_ID[SPECIAL_ID]; delete CUSTOM_BY_ID[SPECIAL_ID]; SPECIAL_ID = null; }
+  if (!ok) return null;
+  const ingredients = (sp.ingredients || []).map(x => String(x).trim()).filter(Boolean).map(x => x.charAt(0).toUpperCase() + x.slice(1));
+  const it = { id: sp.id, title: sp.name, full: sp.name + (ingredients.length ? ' — ' + ingredients.join(', ').toLowerCase() : ''),
+    p: +sp.price, desc: ingredients.join(', ').toLowerCase(), special: true,
+    cat: { id: 'especial_app', name: 'Platillo especial', e: '⭐' } };
+  const extras = (sp.extras || []).filter(e => e && e.name && +e.cost > 0)
+    .map((e, i) => ({ id: 'sx' + i, name: String(e.name), cost: +e.cost }));
+  ITEM_BY_ID[it.id] = it;
+  if (ingredients.length || extras.length) CUSTOM_BY_ID[it.id] = { choices: [], base: ingredients, extras, conTodo: false };
+  SPECIAL_ID = it.id;
+  return it;
+}
+
 // Texto de lo que eligió el cliente, para carrito, seguimiento y cocina.
 function lineDetails(l) {
   const out = [];
   (l.choices || []).forEach(c => out.push({ t: `${c.label}: ${c.value}`, k: 'choice' }));
-  (l.removed || []).forEach(r => out.push({ t: `Sin ${r.toLowerCase()}`, k: 'removed' }));
+  if (Array.isArray(l.included)) {
+    const low = a => a.map(x => x.toLowerCase()).join(', ');
+    if (l.conTodo) out.push({ t: `Con todo (${low(l.included)})`, k: 'choice' });
+    else out.push({ t: l.included.length ? `Con ${low(l.included)}` : 'Sin ingredientes', k: 'choice' });
+  } else (l.removed || []).forEach(r => out.push({ t: `Sin ${r.toLowerCase()}`, k: 'removed' }));
   (l.extras || []).forEach(e => out.push({ t: `+ ${e.name} (${money(e.cost)})`, k: 'extra' }));
   return out;
 }
@@ -99,10 +126,11 @@ function LineDetails({ l }) {
   if (!d.length) return null;
   return <span className="ldet">{d.map((x, i) => <span key={i} className={x.k}>{x.t}</span>)}</span>;
 }
-const lineSig = l => JSON.stringify([l.id, l.note || '', l.choices || [], l.removed || [], (l.extras || []).map(e => e.id)]);
+const lineSig = l => JSON.stringify([l.id, l.note || '', l.choices || [], l.removed || [], !!l.conTodo, (l.extras || []).map(e => e.id)]);
 
 // ¿Se puede pedir hoy? Devuelve también la etiqueta a mostrar.
 function itemState(it, cfg, today) {
+  if (it.special && !(cfg.special && cfg.special.active && cfg.special.id === it.id)) return { ok: false, tag: 'Ya no está disponible', cls: 'red' };
   if ((cfg.soldOut || []).includes(it.id)) return { ok: false, tag: 'Agotado hoy', cls: 'red' };
   if (it.days && !it.days.includes(today)) return { ok: false, tag: daysLabel(it.days), cls: 'amber' };
   if (!(it.p > 0)) return { ok: false, inquire: true, tag: 'Precio a consultar', cls: 'amber' };
@@ -273,7 +301,9 @@ function makeDemoApi() {
   const orders = {}, subs = {};
   const cfg = { ...DEFAULT_CFG, opensAt: '00:00', closesAt: '23:59', whatsapp: '',
     transferInfo: 'Banco de ejemplo · CLABE 000 000 00000000000 0 · A nombre de Xocoxtly',
-    notice: '', soldOut: ['ju07', 'ju08'] };
+    notice: 'Hoy: café de olla de cortesía en pedidos mayores a $200', soldOut: ['ju07', 'ju08'],
+    special: { active: true, id: 'esp_demo', name: 'Enfrijoladas de cecina', price: 95,
+      ingredients: ['Cecina', 'Frijoles', 'Crema', 'Queso', 'Cebolla'], extras: [{ name: 'Aguacate', cost: 10 }, { name: 'Huevo', cost: 10 }] } };
   let seq = 41;
   const emit = id => (subs[id] || new Set()).forEach(f => f(orders[id] ? { ...orders[id] } : null));
   const patch = (id, p) => { orders[id] = { ...orders[id], ...p, updatedAt: new Date() }; emit(id); };
@@ -401,6 +431,24 @@ function Totals({ sub, env, iva, total, type, pendingEnv }) {
 }
 
 /* ═══ Menú ════════════════════════════════════════════════════════════ */
+function SpecialCard({ cfg, today, onPick }) {
+  const it = syncSpecial(cfg);
+  if (!it) return null;
+  const st = itemState(it, cfg, today);
+  return (
+    <button className={'special' + (st.ok ? '' : ' off')} onClick={() => onPick(it.id)}
+      aria-label={`Platillo especial: ${it.title}, ${money(it.p)}`}>
+      <span className="badge"><Ico size={13} sw={2} d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z" />Platillo especial</span>
+      <b>{it.title}</b>
+      {it.desc && <small>{it.desc}</small>}
+      <span className="foot-row">
+        <span className="price">{money(it.p)}</span>
+        {st.ok ? <span className="plus"><IcoPlus size={16} /></span> : <span className={'tag ' + st.cls}>{st.tag}</span>}
+      </span>
+    </button>
+  );
+}
+
 function MenuView({ cfg, open, mode, setMode, onPick, today, name }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('all');
@@ -430,6 +478,7 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name }) {
         <div className="ic"><IcoBowl size={32} sw={1.6} /></div>
       </div>
       {cfg.notice && <div className="notice info">{cfg.notice}</div>}
+      <SpecialCard cfg={cfg} today={today} onPick={onPick} />
       {!open && (
         <div className="notice warn">
           {cfg.acceptingOrders
@@ -504,6 +553,8 @@ function ItemSheet({ it, cfg, today, onAdd, onClose }) {
   const [picks, setPicks] = useState({});          // { Salsa: 'Verdes' }
   const [removed, setRemoved] = useState([]);      // ['Cebolla']
   const [extraIds, setExtraIds] = useState([]);    // ['aguacate']
+  const [conTodo, setConTodo] = useState(false);    // chilaquiles: "con todo"
+  const [included, setIncluded] = useState([]);     // chilaquiles: ingredientes elegidos uno por uno
   const [tried, setTried] = useState(false);
   const st = itemState(it, cfg, today);
   const choice = /elige|al gusto|1 ingrediente|2 ingredientes|3 ingredientes/i.test(`${it.title} ${it.desc || ''}`);
@@ -512,11 +563,20 @@ function ItemSheet({ it, cfg, today, onAdd, onClose }) {
   const unit = it.p + extraCost;
   const missing = custom ? custom.choices.filter(c => !picks[c.label]) : [];
   const toggle = (arr, set, v) => set(arr.includes(v) ? arr.filter(x => x !== v) : [...arr, v]);
+  const stepMode = !!(custom && custom.conTodo);      // ingredientes condicionados a elegir primero la salsa
+  const unlocked = !stepMode || missing.length === 0;
+  const inc = conTodo ? custom.base : (custom ? custom.base.filter(b => included.includes(b)) : []);
+  const pickIngredient = b => {
+    if (conTodo) { setConTodo(false); setIncluded(custom.base.filter(x => x !== b)); return; }
+    const next = included.includes(b) ? included.filter(x => x !== b) : [...included, b];
+    if (next.length === custom.base.length) { setConTodo(true); setIncluded([]); } else setIncluded(next);
+  };
   const add = () => {
     if (missing.length) { setTried(true); return; }
     onAdd(it, qty, note.trim(), custom ? {
       choices: custom.choices.map(c => ({ label: c.label, value: picks[c.label] })),
-      removed: custom.base.filter(b => removed.includes(b)),
+      removed: stepMode ? custom.base.filter(b => !inc.includes(b)) : custom.base.filter(b => removed.includes(b)),
+      ...(stepMode ? { conTodo, included: inc } : {}),
       extras: extras.map(e => ({ id: e.id, name: e.name, cost: e.cost })),
       extraCost,
     } : null);
@@ -544,7 +604,34 @@ function ItemSheet({ it, cfg, today, onAdd, onClose }) {
             </div>
           ))}
 
-          {custom && custom.base.length > 0 && (
+          {stepMode && !unlocked && (
+            <div className="locked">Primero elige {missing.map(c => c.label.toLowerCase()).join(' y ')}; después escoges tus ingredientes y extras.</div>
+          )}
+
+          {stepMode && unlocked && (
+            <div className="opt">
+              <div className="opt-h"><b>Ingredientes</b><span>Ya vienen en el precio</span></div>
+              <button role="checkbox" aria-checked={conTodo} className={'todo' + (conTodo ? ' on' : '')}
+                onClick={() => { setConTodo(!conTodo); setIncluded([]); }}>
+                <span className="box">{conTodo && <IcoTick size={15} sw={2.6} />}</span>
+                <span className="tx"><b>Con todo</b><small>{custom.base.join(', ').toLowerCase()}</small></span>
+              </button>
+              <p className="hint" style={{ margin: '10px 0 8px' }}>{conTodo ? 'Llevan todos los ingredientes. Toca uno si quieres quitarlo.' : 'O elige solo los que quieras:'}</p>
+              <div className="pills">
+                {custom.base.map(b => {
+                  const on = inc.includes(b);
+                  return (
+                    <button key={b} aria-pressed={on} className={'pill pick' + (on ? ' on' : '')} onClick={() => pickIngredient(b)}>
+                      {on ? <IcoTick size={14} /> : <IcoPlus size={13} />}{b}
+                    </button>
+                  );
+                })}
+              </div>
+              {!conTodo && inc.length === 0 && <p className="hint" style={{ marginTop: 8 }}>Si no eliges ninguno, van solos con la salsa.</p>}
+            </div>
+          )}
+
+          {!stepMode && custom && custom.base.length > 0 && (
             <div className="opt">
               <div className="opt-h"><b>Ingredientes incluidos</b><span>Ya vienen en el precio</span></div>
               <p className="hint" style={{ marginTop: 0 }}>Toca un ingrediente para quitarlo.</p>
@@ -561,7 +648,7 @@ function ItemSheet({ it, cfg, today, onAdd, onClose }) {
             </div>
           )}
 
-          {custom && custom.extras.length > 0 && (
+          {unlocked && custom && custom.extras.length > 0 && (
             <div className="opt">
               <div className="opt-h"><b>Extras</b><span className="cost">Costo adicional</span></div>
               <div className="xnote">Cada ingrediente extra tiene un <b>costo adicional</b> que se suma al precio del producto.</div>
@@ -1083,6 +1170,7 @@ function App() {
     <div className="app"><div className="content"><div className="empty"><div className="e">📡</div>{apiError}<br />Revisa tu conexión y vuelve a abrir la página.</div></div></div>
   );
   if (!cfg) return null;
+  syncSpecial(cfg);
 
   const open = isStoreOpen(cfg);
   const cartCount = cart.reduce((s, l) => s + l.qty, 0);
@@ -1092,7 +1180,8 @@ function App() {
   const addToCart = (it, qty, note, custom) => {
     const line = { key: it.id + '|' + Date.now(), id: it.id, full: it.full, title: it.title,
       basePrice: it.p, extraCost: custom ? custom.extraCost : 0, price: it.p + (custom ? custom.extraCost : 0), qty, note,
-      choices: custom ? custom.choices : [], removed: custom ? custom.removed : [], extras: custom ? custom.extras : [] };
+      choices: custom ? custom.choices : [], removed: custom ? custom.removed : [], extras: custom ? custom.extras : [],
+      ...(custom && Array.isArray(custom.included) ? { conTodo: !!custom.conTodo, included: custom.included } : {}) };
     setCart(c => {
       const i = c.findIndex(l => lineSig(l) === lineSig(line));
       if (i >= 0) return c.map((l, j) => j === i ? { ...l, qty: Math.min(30, l.qty + qty) } : l);
@@ -1121,7 +1210,8 @@ function App() {
         : null,
       items: cart.map(l => ({ itemId: l.id, itemName: l.full, title: l.title, price: l.price, qty: l.qty, note: l.note || '',
         basePrice: l.basePrice ?? l.price, extraCost: l.extraCost || 0,
-        choices: l.choices || [], removed: l.removed || [], extras: l.extras || [] })),
+        choices: l.choices || [], removed: l.removed || [], extras: l.extras || [],
+        ...(Array.isArray(l.included) ? { conTodo: !!l.conTodo, included: l.included } : {}) })),
       subtotal, menuVersion: MENU_VERSION, clientVersion: APP_VERSION,
     };
     setSending(true);
@@ -1150,10 +1240,12 @@ function App() {
       const it = ITEM_BY_ID[l.itemId];
       if (it && itemState(it, cfg, today).ok) {
         // Los extras se cobran con el precio vigente del catálogo.
-        const extras = (l.extras || []).filter(e => EXTRA_CATALOG[e.id]).map(e => ({ id: e.id, ...EXTRA_CATALOG[e.id] }));
+        const cur = (CUSTOM_BY_ID[it.id] || {}).extras || [];
+        const extras = (l.extras || []).map(e => cur.find(x => x.id === e.id)).filter(Boolean).map(e => ({ id: e.id, name: e.name, cost: e.cost }));
         const extraCost = extras.reduce((s, e) => s + e.cost, 0);
         lines.push({ key: it.id + '|' + Math.random(), id: it.id, full: it.full, title: it.title, basePrice: it.p, extraCost,
-          price: it.p + extraCost, qty: l.qty, note: l.note || '', choices: l.choices || [], removed: l.removed || [], extras });
+          price: it.p + extraCost, qty: l.qty, note: l.note || '', choices: l.choices || [], removed: l.removed || [], extras,
+          ...(Array.isArray(l.included) ? { conTodo: !!l.conTodo, included: l.included } : {}) });
       }
       else missing.push(l.title || l.itemName);
     });
