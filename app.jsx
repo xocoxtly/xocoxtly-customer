@@ -1509,9 +1509,8 @@ function App() {
         ...(Array.isArray(l.included) ? { conTodo: !!l.conTodo, included: l.included } : {}) })),
       subtotal, menuVersion: MENU_VERSION, clientVersion: APP_VERSION,
     };
-    // Varios pedidos con productos: se manda la lista de nombres (para empacar por persona).
-    const gp = splitCart(cart, groups).filter(p => p.lines.length);
-    if (gp.length > 1) data.groups = gp.map(p => p.label);
+    // Los nombres de cada pedido (persona) viajan en cada producto (groupName/groupIdx); no se
+    // agrega un campo nuevo al pedido para no depender de que las reglas de Firestore lo permitan.
     setSending(true);
     const cartCopy = cart;
     let res;
@@ -1529,7 +1528,10 @@ function App() {
       setMyIds(ids => ids.filter(x => x !== res.id));
       setCart(cartCopy); setGroups(groupsCopy);
       go('checkout');
-      say('No pudimos enviar tu pedido. Revisa tu conexión e intenta de nuevo.');
+      // permission-denied = el restaurante rechazó los datos (reglas), no es la conexión.
+      say(e && e.code === 'permission-denied'
+        ? 'El restaurante no pudo recibir tu pedido (permiso denegado). Escríbenos por WhatsApp.'
+        : `No pudimos enviar tu pedido${e && e.code ? ' (' + e.code + ')' : ''}. Revisa tu conexión e intenta de nuevo.`);
     });
   };
 
