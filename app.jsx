@@ -48,7 +48,7 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 /* ═══ Google Maps (pin de ubicación del cliente) ═══════════════════════
    Llave de navegador restringida a los dominios de la app y a "Maps JavaScript API".
    Mientras diga AQUI_…, el mapa se oculta y solo se ofrece la ubicación por GPS.     */
-const GMAPS_KEY = 'AIzaSyC_y5rW73qpktz2Cw13-Pc9mx0SeAiJERc';
+const GMAPS_KEY = 'AQUI_TU_LLAVE_DE_GOOGLE_MAPS';
 const MAPS_ENABLED = !GMAPS_KEY.startsWith('AQUI_');
 const FALLBACK_CENTER = { lat: 18.75, lng: -99.07 };   // Morelos; el POS guarda el punto exacto del restaurante en config
 
@@ -278,6 +278,11 @@ function makeFirebaseApi() {
   const ts = () => firebase.firestore.FieldValue.serverTimestamp();
   return {
     demo: false,
+    // Imagen publicitaria: documento aparte para no descargarla cada vez que cambian los agotados.
+    watchBanner(cb) {
+      return db.collection(CONFIG_COL).doc('online_banner').onSnapshot(
+        s => cb(s.exists ? s.data() : null), e => { console.warn('[Xocoxtly] banner:', e.message); cb(null); });
+    },
     watchConfig(cb) {
       return db.collection(CONFIG_COL).doc(CONFIG_DOC).onSnapshot(
         s => cb({ ...DEFAULT_CFG, ...(s.exists ? s.data() : {}) }),
@@ -310,6 +315,7 @@ function makeDemoApi() {
   return {
     demo: true,
     watchConfig(cb) { cb(cfg); return () => {}; },
+    watchBanner(cb) { cb(null); return () => {}; },
     createOrder(data) {
       const id = 'demo-' + Date.now();
       orders[id] = { id, ...data, createdAt: new Date(), updatedAt: new Date() };
@@ -449,7 +455,7 @@ function SpecialCard({ cfg, today, onPick }) {
   );
 }
 
-function MenuView({ cfg, open, mode, setMode, onPick, today, name }) {
+function MenuView({ cfg, open, mode, setMode, onPick, today, name, banner }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('all');
   const words = normTxt(q).split(/\s+/).filter(Boolean);
@@ -478,6 +484,10 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name }) {
         <div className="ic"><IcoBowl size={32} sw={1.6} /></div>
       </div>
       {cfg.notice && <div className="notice info">{cfg.notice}</div>}
+      {banner && banner.active && typeof banner.image === 'string' && banner.image.startsWith('data:image/') && (
+        <img className="promo" src={banner.image} alt={banner.alt || 'Promoción de Xocoxtly'}
+          width={banner.width || undefined} height={banner.height || undefined} />
+      )}
       <SpecialCard cfg={cfg} today={today} onPick={onPick} />
       {!open && (
         <div className="notice warn">
@@ -1140,6 +1150,8 @@ function App() {
   const orders = useMyOrders(myIds, o => { say(`🔔 Pedido ${o.code}: ${statusLabel(o)}`); notifyStatus(o); });
 
   useEffect(() => api ? api.watchConfig(setCfg) : undefined, []);
+  const [banner, setBanner] = useState(null);
+  useEffect(() => api ? api.watchBanner(setBanner) : undefined, []);
   useEffect(() => {
     const on = () => setView(parseHash());
     window.addEventListener('hashchange', on);
@@ -1276,7 +1288,7 @@ function App() {
         {api.demo && <div className="notice demo">Modo demostración: el pedido no se envía al restaurante y su avance se simula.</div>}
         {cfg._error && <div className="notice warn">No pudimos leer la disponibilidad del restaurante. Puedes pedir; te confirmamos al recibirlo.</div>}
         {view.name === 'menu' && (
-          <MenuView cfg={cfg} open={open} mode={mode} setMode={setMode} today={today} name={profile.name}
+          <MenuView cfg={cfg} open={open} mode={mode} setMode={setMode} today={today} name={profile.name} banner={banner}
             onPick={id => setSheet({ kind: 'item', id })} />
         )}
         {view.name === 'checkout' && (
