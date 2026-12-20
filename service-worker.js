@@ -5,7 +5,7 @@
 //   librerías de CDN (react, firebase)        → cache-first (URLs versionadas)
 //   Firestore / APIs                          → sin interceptar (streams en vivo)
 
-const VERSION      = 'v9';
+const VERSION      = 'v10';
 const SHELL_CACHE  = 'xoc-cliente-shell-' + VERSION;
 const ASSET_CACHE  = 'xoc-cliente-assets-' + VERSION;
 const VENDOR_CACHE = 'xoc-cliente-vendor-' + VERSION;

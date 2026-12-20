@@ -20,7 +20,7 @@ import { customFor, EXTRA_CATALOG } from './ingredients.data.js';
 
 const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.14.0';   // se ve al pie del menú: sirve para saber qué versión tiene el teléfono
 
 /* Misma configuración pública del proyecto de Firebase del POS. */
 const FB_CFG = {
@@ -48,7 +48,7 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 /* ═══ Google Maps (pin de ubicación del cliente) ═══════════════════════
    Llave de navegador restringida a los dominios de la app y a "Maps JavaScript API".
    Mientras diga AQUI_…, el mapa se oculta y solo se ofrece la ubicación por GPS.     */
-const GMAPS_KEY = 'AIzaSyC_y5rW73qpktz2Cw13-Pc9mx0SeAiJERc';
+const GMAPS_KEY = 'AQUI_TU_LLAVE_DE_GOOGLE_MAPS';
 const MAPS_ENABLED = !GMAPS_KEY.startsWith('AQUI_');
 const FALLBACK_CENTER = { lat: 18.75, lng: -99.07 };   // Morelos; el POS guarda el punto exacto del restaurante en config
 
@@ -674,7 +674,7 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name, banner }) {
           </section>
         );
       })}
-      <p className="foot">Xocoxtly · Sabor, Tradición y Calidad</p>
+      <p className="foot">Xocoxtly · Sabor, Tradición y Calidad<br /><span style={{ opacity: .6, fontSize: 11 }}>versión {APP_VERSION}</span></p>
     </>
   );
 }
@@ -1531,7 +1531,7 @@ function App() {
       // permission-denied = el restaurante rechazó los datos (reglas), no es la conexión.
       say(e && e.code === 'permission-denied'
         ? 'El restaurante no pudo recibir tu pedido (permiso denegado). Escríbenos por WhatsApp.'
-        : `No pudimos enviar tu pedido${e && e.code ? ' (' + e.code + ')' : ''}. Revisa tu conexión e intenta de nuevo.`);
+        : `No pudimos enviar tu pedido (${(e && (e.code || e.message) || 'sin detalle').toString().slice(0, 60)} · v${APP_VERSION}). Revisa tu conexión e intenta de nuevo.`);
     });
   };
 
