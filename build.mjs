@@ -14,6 +14,15 @@ import { dirname, resolve } from 'node:path';
 const root = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = resolve(root, 'index.template.html');
 const OUT_HTML = resolve(root, 'index.html');
+
+// Identificador de compilación: el aviso de "nueva versión" compara este valor con /version.json.
+import { createHash } from 'node:crypto';
+function stamp(js, html){
+  const id = createHash('sha256').update(js).digest('hex').slice(0, 12);
+  writeFileSync(resolve(root, 'version.json'), JSON.stringify({ build: id, builtAt: new Date().toISOString() }) + '\n');
+  return html.replace('<!--BUILD_ID-->', () => `<script>window.__BUILD__=${JSON.stringify(id)};</script>`);
+}
+
 const WATCHED = ['app.jsx', 'menu.data.js', 'index.template.html'].map(f => resolve(root, f));
 
 async function buildOnce() {
@@ -36,7 +45,7 @@ async function buildOnce() {
   if (!tpl.includes('<!--APP_BUNDLE-->')) throw new Error('index.template.html debe contener <!--APP_BUNDLE-->');
   const banner = '/* Xocoxtly Pedidos — bundle precompilado por esbuild. NO editar a mano; editar app.jsx y correr `npm run build`. */';
   // Reemplazo con función: evita que `$$` dentro del bundle se interprete como token especial.
-  writeFileSync(OUT_HTML, tpl.replace('<!--APP_BUNDLE-->', () => `<script>\n${banner}\n${js}\n</script>`));
+  writeFileSync(OUT_HTML, stamp(js, tpl.replace('<!--APP_BUNDLE-->', () => `<script>\n${banner}\n${js}\n</script>`)));
   console.log(`✔ build: ${(Buffer.byteLength(js) / 1024).toFixed(1)} KB JS · ${Date.now() - t0} ms · ${OUT_HTML}`);
 }
 

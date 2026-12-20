@@ -1,6 +1,7 @@
 {
-  "name": "Xocoxtly — Haz tu pedido",
-  "short_name": "Xocoxtly",
+  "name": "XocoxtlyBrunch",
+  "short_name": "XocoxtlyBrunch",
+  "id": "/",
   "description": "Pide en Xocoxtly a domicilio o para recoger. Sabor, Tradición y Calidad.",
   "start_url": "/",
   "scope": "/",

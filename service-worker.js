@@ -5,7 +5,7 @@
 //   librerías de CDN (react, firebase)        → cache-first (URLs versionadas)
 //   Firestore / APIs                          → sin interceptar (streams en vivo)
 
-const VERSION      = 'v10';
+const VERSION      = 'v11';
 const SHELL_CACHE  = 'xoc-cliente-shell-' + VERSION;
 const ASSET_CACHE  = 'xoc-cliente-assets-' + VERSION;
 const VENDOR_CACHE = 'xoc-cliente-vendor-' + VERSION;
@@ -68,6 +68,7 @@ self.addEventListener('fetch', e => {
   let url;
   try { url = new URL(req.url); } catch (_) { return; }
   if (BYPASS_HOSTS.includes(url.hostname)) return;
+  if (url.origin === self.location.origin && url.pathname === '/version.json') return;   // siempre de la red
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
   if (req.mode === 'navigate' || (url.origin === self.location.origin && url.pathname.endsWith('.html'))) {
