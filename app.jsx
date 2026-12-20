@@ -188,7 +188,7 @@ function headline(o) {
     case 'awaiting_payment':
       return o.payStatus === 'review' ? 'Estamos verificando tu pago'
         : o.payStatus === 'mismatch' ? 'Tu comprobante no coincide' : '¡Pedido aceptado! Ya puedes transferir';
-    case 'accepted':   return isTransfer(o) && o.payStatus === 'confirmed' ? '¡Pago confirmado!' : '¡Pedido confirmado!';
+    case 'accepted':   return isTransfer(o) && o.payStatus === 'confirmed' ? '¡Pago confirmado!' : isTransfer(o) && o.payStatus === 'not_reflected' ? '¡Comprobante verificado!' : '¡Pedido confirmado!';
     case 'preparing':  return 'Estamos preparando tu pedido';
     case 'quality_check': return 'Estamos revisando que todo esté perfecto';
     case 'ready':      return o.type === 'pickup' ? '¡Tu pedido está listo! Pasa por él' : 'Tu pedido pasó la revisión y sale pronto';
@@ -420,11 +420,12 @@ function useMyOrders(ids, onChange) {
     const unsubs = ids.slice(0, MAX_TRACKED).map(id => api.watchOrder(id, doc => {
       setMap(m => ({ ...m, [id]: doc }));
       if (!doc) return;
-      // También avisa cuando cambia el pago (confirmado, no coincide), salvo el envío del propio cliente.
-      const now = doc.status + '|' + (doc.payStatus || '');
+      // También avisa cuando cambia el pago (confirmado, no coincide…), salvo el envío del propio cliente.
       const before = prev.current[id];
-      prev.current[id] = now;
-      if (before && before !== now && doc.payStatus !== 'review') cbRef.current(doc);
+      prev.current[id] = { st: doc.status, pay: doc.payStatus || '' };
+      if (!before) return;
+      const payChanged = before.pay !== (doc.payStatus || '') && doc.payStatus !== 'review';
+      if (payChanged || before.st !== doc.status) cbRef.current(doc, payChanged);
     }));
     return () => unsubs.forEach(u => { try { u(); } catch {} });
   }, [key]);
@@ -432,9 +433,20 @@ function useMyOrders(ids, onChange) {
 }
 
 /* ═══ Avisos ══════════════════════════════════════════════════════════ */
-function notifyStatus(o) {
-  const title = `Xocoxtly · ${statusLabel(o)}`;
-  const body = `${headline(o)} (pedido ${o.code})`;
+// Avisos de pago (cuando el asesor resuelve el comprobante).
+function payNotice(o) {
+  switch (o.payStatus) {
+    case 'confirmed':     return { title: 'Pago confirmado', body: '¡Recibimos tu transferencia! Gracias.' };
+    case 'not_reflected': return { title: 'Comprobante verificado', body: 'Tu comprobante es válido; ya preparamos tu pedido mientras se refleja el depósito.' };
+    case 'pending':       return { title: 'Pago en verificación', body: 'Ya preparamos tu pedido mientras terminamos de verificar tu transferencia.' };
+    case 'mismatch':      return { title: 'Revisa tu comprobante', body: (o.payMismatchReason ? o.payMismatchReason + '. ' : '') + 'Sube otro comprobante para continuar.' };
+    case 'unpaid':        return { title: 'No vemos tu transferencia', body: 'Por favor ten listo tu pago al recibir tu pedido o escríbenos.' };
+    default:              return null;
+  }
+}
+function notifyStatus(o, pn) {
+  const title = `Xocoxtly · ${pn ? pn.title : statusLabel(o)}`;
+  const body = `${pn ? pn.body : headline(o)} (pedido ${o.code})`;
   try { if (navigator.vibrate) navigator.vibrate([200, 80, 200]); } catch {}
   if (document.visibilityState === 'visible') return;
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -1112,7 +1124,9 @@ function TransferPanel({ o, cfg, total }) {
   // Ya en cocina: solo el estado del pago.
   if (!waiting) {
     if (o.payStatus === 'confirmed') return <div className="notice ok" style={{ marginBottom: 14 }}>Pago por transferencia confirmado. ¡Gracias!</div>;
+    if (o.payStatus === 'not_reflected') return <div className="notice info" style={{ marginBottom: 14 }}>Tu comprobante es válido. Estamos esperando que el depósito se refleje en nuestra cuenta; mientras, ya preparamos tu pedido.</div>;
     if (o.payStatus === 'pending' || o.payStatus === 'review') return <div className="notice info" style={{ marginBottom: 14 }}>Ya estamos preparando tu pedido mientras terminamos de verificar tu transferencia.</div>;
+    if (o.payStatus === 'unpaid') return <div className="notice warn" style={{ marginBottom: 14 }}>No vemos tu transferencia en nuestra cuenta. Ten listo tu pago al recibir tu pedido o escríbenos.</div>;
     return null;
   }
 
@@ -1312,7 +1326,10 @@ function App() {
   const toastT = useRef();
   const say = useCallback(msg => { setToast(msg); clearTimeout(toastT.current); toastT.current = setTimeout(() => setToast(''), 2800); }, []);
 
-  const orders = useMyOrders(myIds, o => { say(`🔔 Pedido ${o.code}: ${statusLabel(o)}`); notifyStatus(o); });
+  const orders = useMyOrders(myIds, (o, payChanged) => {
+    const pn = payChanged ? payNotice(o) : null;
+    say(`🔔 Pedido ${o.code}: ${pn ? pn.title : statusLabel(o)}`); notifyStatus(o, pn);
+  });
 
   useEffect(() => api ? api.watchConfig(setCfg) : undefined, []);
   const [banner, setBanner] = useState(null);
