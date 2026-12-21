@@ -20,7 +20,7 @@ import { customFor, EXTRA_CATALOG } from './ingredients.data.js';
 
 const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
-const APP_VERSION = '1.14.0';   // se ve al pie del menú: sirve para saber qué versión tiene el teléfono
+const APP_VERSION = '1.15.0';   // se ve al pie del menú: sirve para saber qué versión tiene el teléfono
 
 /* Misma configuración pública del proyecto de Firebase del POS. */
 const FB_CFG = {
@@ -449,6 +449,25 @@ function useMinuteTick() {
   useEffect(() => { const t = setInterval(() => set(x => x + 1), 30000); return () => clearInterval(t); }, []);
 }
 
+/* ═══ Perfil del cliente: ID único y aviso de privacidad ═══════════════ */
+// El ID se crea una sola vez en el teléfono y nunca cambia al editar el perfil. Viaja en cada pedido
+// (customer.id) para que el restaurante identifique al cliente aunque cambie su nombre o teléfono.
+// En otro teléfono se puede recuperar escribiéndolo en "Mi perfil".
+const PRIVACY_VERSION = '2026-12';            // súbelo cuando cambie el aviso: se vuelve a pedir la aceptación
+const PRIVACY_URL = '/privacidad.html';
+const ID_ALPHA = 'ACDEFGHJKMNPQRTUVWXY23456789'; // sin 0/O ni 1/I/L para dictarlo sin confusiones
+const ID_RE = /^XC-[ACDEFGHJKMNPQRTUVWXY2-9]{8}$/;
+function newCustomerId() {
+  const a = new Uint32Array(8);
+  (window.crypto || window.msCrypto).getRandomValues(a);
+  return 'XC-' + Array.from(a, n => ID_ALPHA[n % ID_ALPHA.length]).join('');
+}
+function normId(v) {
+  const t = String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^XC/, '');
+  return 'XC-' + t;
+}
+const fmtId = id => String(id || '').replace(/^(XC-)(\w{4})(\w{4})$/, '$1$2 $3');
+
 function useStored(key, initial, persist = true) {
   const [v, setV] = useState(() => persist ? ls.get(key, initial) : initial);
   useEffect(() => { if (persist) ls.set(key, v); }, [key, v, persist]);
@@ -674,7 +693,7 @@ function MenuView({ cfg, open, mode, setMode, onPick, today, name, banner }) {
           </section>
         );
       })}
-      <p className="foot">Xocoxtly · Sabor, Tradición y Calidad<br /><span style={{ opacity: .6, fontSize: 11 }}>versión {APP_VERSION}</span></p>
+      <p className="foot">Xocoxtly · Sabor, Tradición y Calidad<br /><a href={PRIVACY_URL} target="_blank" rel="noopener" style={{ color: 'inherit' }}>Aviso de privacidad</a> · <a href="/terminos.html" target="_blank" rel="noopener" style={{ color: 'inherit' }}>Términos</a><br /><span style={{ opacity: .6, fontSize: 11 }}>versión {APP_VERSION}</span></p>
     </>
   );
 }
@@ -1021,7 +1040,9 @@ function CheckoutView({ cfg, open, mode, setMode, cart, groups, profile, onBack,
     name: profile.name || '', phone: profile.phone || '', address: profile.address || '', addressRef: profile.addressRef || '',
     when: 'asap', time: '', pay: 'efectivo', cash: '', invoice: false, note: '',
     location: validLoc(profile.location) ? profile.location : null,
+    accept: false,
   }));
+  const needsConsent = !profile.privacy || profile.privacy.v !== PRIVACY_VERSION;
   const [err, setErr] = useState({});
   const set = (k, v) => { setF(x => ({ ...x, [k]: v })); if (err[k]) setErr(e => { const n = { ...e }; delete n[k]; return n; }); };
   const del = mode === 'delivery';
@@ -1041,12 +1062,14 @@ function CheckoutView({ cfg, open, mode, setMode, cart, groups, profile, onBack,
         e.time = `Elige entre ${fmt12(minTime)} y ${fmt12(cfg.closesAt)}.`;
     }
     if (f.pay === 'efectivo' && f.cash && +f.cash < total) e.cash = `Debe cubrir al menos ${money(total)}${del ? ' más el envío' : ''}.`;
+    if (needsConsent && !f.accept) e.accept = 'Para enviar tu pedido necesitamos que aceptes el aviso de privacidad.';
     return e;
   };
   const submit = () => {
     const e = validate(); setErr(e);
-    if (Object.keys(e).length) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    onSubmit(f);
+    const ks = Object.keys(e);
+    if (ks.length) { if (!(ks.length === 1 && ks[0] === 'accept')) window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    onSubmit({ ...f, consent: needsConsent ? { v: PRIVACY_VERSION, at: Date.now() } : null });
   };
   const Err = ({ k }) => err[k] ? <div className="err">{err[k]}</div> : null;
 
@@ -1134,6 +1157,17 @@ function CheckoutView({ cfg, open, mode, setMode, cart, groups, profile, onBack,
         <ItemLines items={cartWithGroups(cart, groups)} keyOf={l => l.key} />
         <Totals sub={sub} env={del ? null : 0} iva={iva} total={total} type={mode} />
       </div>
+
+      {needsConsent && (
+        <div className="card consent">
+          <label className="check" style={{ marginTop: 0 }}>
+            <input type="checkbox" checked={f.accept} onChange={e => set('accept', e.target.checked)} />
+            <span>He leído el <a href={PRIVACY_URL} target="_blank" rel="noopener">aviso de privacidad</a> y acepto que Xocoxtly use mis datos,
+              incluidos los de mi pago o comprobante de transferencia, para atender y entregar mi pedido.</span>
+          </label>
+          <Err k="accept" />
+        </div>
+      )}
 
       <button className="btn block" disabled={!open || sending || !cart.length} onClick={submit}>
         {sending ? 'Enviando…' : !open ? 'Ahora estamos cerrados' : `Enviar pedido · ${money(total)}${del ? ' + envío' : ''}`}
@@ -1371,6 +1405,93 @@ function TrackView({ o, cfg, onBack, onRepeat }) {
   );
 }
 
+function ProfileView({ profile, setProfile, say, onBack, onForget }) {
+  const [f, setF] = useState(() => ({ name: profile.name || '', phone: profile.phone || '', address: profile.address || '', addressRef: profile.addressRef || '' }));
+  const [err, setErr] = useState({});
+  const [restoring, setRestoring] = useState(false);
+  const [rid, setRid] = useState('');
+  const set = (k, v) => { setF(x => ({ ...x, [k]: v })); if (err[k]) setErr(e => { const n = { ...e }; delete n[k]; return n; }); };
+  const save = () => {
+    const e = {};
+    if (f.name.trim() && f.name.trim().length < 2) e.name = 'Escribe tu nombre.';
+    if (f.phone.trim() && onlyDigits(f.phone).length !== 10) e.phone = 'El teléfono debe tener 10 dígitos.';
+    setErr(e); if (Object.keys(e).length) return;
+    setProfile(p => ({ ...p, name: f.name.trim(), phone: f.phone.trim(), address: f.address.trim(), addressRef: f.addressRef.trim(), updatedAt: Date.now() }));
+    say('✓ Perfil actualizado');
+  };
+  const copyId = () => {
+    const done = () => say('✓ ID copiado');
+    if (navigator.clipboard) navigator.clipboard.writeText(profile.id).then(done, () => say(profile.id));
+    else say(profile.id);
+  };
+  const restore = () => {
+    const v = normId(rid);
+    if (!ID_RE.test(v)) { say('Ese ID no es válido. Tiene la forma XC-XXXX XXXX.'); return; }
+    if (v === profile.id) { setRestoring(false); return; }
+    if (!window.confirm(`¿Usar el ID ${fmtId(v)} en este teléfono?\n\nEl ID actual (${fmtId(profile.id)}) dejará de usarse aquí.`)) return;
+    setProfile(p => ({ ...p, id: v, idRestoredAt: Date.now() }));
+    setRestoring(false); setRid(''); say('✓ Listo, ya usamos tu ID en este teléfono');
+  };
+  const forget = () => {
+    if (!window.confirm('¿Borrar tus datos de este teléfono?\n\nSe borran tu nombre, teléfono, dirección y la lista de pedidos guardada aquí. Si quieres conservar tu ID de cliente, cópialo antes.')) return;
+    onForget();
+  };
+  const Err = ({ k }) => err[k] ? <div className="err">{err[k]}</div> : null;
+  return (
+    <>
+      <button className="link" onClick={onBack}>← Volver al menú</button>
+      <h2 className="ptitle">Mi perfil</h2>
+
+      <div className="card idcard">
+        <h4>Tu ID de cliente</h4>
+        <div className="idrow">
+          <span className="idval">{fmtId(profile.id)}</span>
+          <button className="btn ghost sm" onClick={copyId}><IcoCopy size={16} /> Copiar</button>
+        </div>
+        <p className="hint">Es único y no cambia aunque edites tus datos. Con él te identificamos en cada pedido y en tus puntos. Guárdalo: si cambias de teléfono puedes recuperarlo aquí.</p>
+        {!restoring
+          ? <button className="link" style={{ marginTop: 6 }} onClick={() => setRestoring(true)}>¿Ya tenías un ID en otro teléfono?</button>
+          : (
+            <div style={{ marginTop: 8 }}>
+              <label className="lbl">Escribe tu ID anterior</label>
+              <input value={rid} onChange={e => setRid(e.target.value)} placeholder="XC-XXXX XXXX" autoCapitalize="characters" maxLength={14} />
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button className="btn sm" onClick={restore}>Usar este ID</button>
+                <button className="btn ghost sm" onClick={() => { setRestoring(false); setRid(''); }}>Cancelar</button>
+              </div>
+            </div>
+          )}
+      </div>
+
+      <div className="card">
+        <h4>Tus datos</h4>
+        <label className="lbl">Nombre</label>
+        <input value={f.name} onChange={e => set('name', e.target.value)} placeholder="¿A nombre de quién?" autoComplete="name" maxLength={60} />
+        <Err k="name" />
+        <label className="lbl">Teléfono</label>
+        <input value={f.phone} onChange={e => set('phone', e.target.value)} placeholder="10 dígitos" inputMode="tel" autoComplete="tel" maxLength={16} />
+        <Err k="phone" />
+        <label className="lbl">Dirección <em>(opcional)</em></label>
+        <input value={f.address} onChange={e => set('address', e.target.value)} placeholder="Calle, número y colonia" autoComplete="street-address" maxLength={140} />
+        <label className="lbl">Referencias <em>(opcional)</em></label>
+        <input value={f.addressRef} onChange={e => set('addressRef', e.target.value)} placeholder="Ej. portón verde" maxLength={120} />
+        <button className="btn block" style={{ marginTop: 14 }} onClick={save}>Guardar cambios</button>
+        <p className="hint">Tus datos se guardan en este teléfono y se envían al restaurante solo cuando haces un pedido.</p>
+      </div>
+
+      <div className="card">
+        <h4>Privacidad</h4>
+        <p className="hint" style={{ marginTop: 4 }}>
+          {profile.privacy ? `Aceptaste el aviso de privacidad el ${new Date(profile.privacy.at).toLocaleDateString('es-MX')}.` : 'Te pediremos aceptar el aviso de privacidad en tu primer pedido.'}
+          {' '}<a href={PRIVACY_URL} target="_blank" rel="noopener">Leer el aviso de privacidad</a>
+        </p>
+        <button className="btn ghost block" style={{ marginTop: 10 }} onClick={forget}>Borrar mis datos de este teléfono</button>
+        <p className="hint">Para que también borremos tus datos de los registros del restaurante, o para ejercer tus derechos de acceso, rectificación, cancelación u oposición, sigue los pasos del aviso de privacidad.</p>
+      </div>
+    </>
+  );
+}
+
 function OrdersView({ ids, orders, onOpen, onBack }) {
   const list = ids.map(id => orders[id]).filter(Boolean)
     .sort((a, b) => (toDate(b.createdAt) || 0) - (toDate(a.createdAt) || 0));
@@ -1404,6 +1525,7 @@ function parseHash() {
   if (m) return { name: 'track', id: m[1] };
   if (location.hash === '#/pedidos') return { name: 'orders' };
   if (location.hash === '#/pagar') return { name: 'checkout' };
+  if (location.hash === '#/perfil') return { name: 'profile' };
   return { name: 'menu' };
 }
 
@@ -1416,6 +1538,8 @@ function App() {
   const [groups, setGroups] = useStored('xo_groups', DEFAULT_GROUPS);
   const [curGroup, setCurGroup] = useStored('xo_gcur', 'g1');
   const [profile, setProfile] = useStored('xo_profile', {});
+  // ID único del cliente: se crea una vez y ya no cambia (solo se reemplaza si el cliente recupera el suyo).
+  useEffect(() => { if (!ID_RE.test(profile.id || '')) setProfile(p => ({ ...p, id: newCustomerId(), idCreatedAt: Date.now() })); }, [profile.id]);
   const [myIds, setMyIds] = useStored('xo_orders', [], !api?.demo);
   const [sheet, setSheet] = useState(null);       // {kind:'item', id} | {kind:'cart'}
   const [sending, setSending] = useState(false);
@@ -1440,7 +1564,7 @@ function App() {
   useEffect(() => { const s = document.getElementById('splash'); if (s && (cfg || apiError)) { s.style.opacity = '0'; setTimeout(() => s.remove(), 350); } }, [cfg]);
 
   const go = useCallback((name, id) => {
-    const h = name === 'track' ? `#/pedido/${id}` : name === 'orders' ? '#/pedidos' : name === 'checkout' ? '#/pagar' : '#/';
+    const h = name === 'track' ? `#/pedido/${id}` : name === 'orders' ? '#/pedidos' : name === 'checkout' ? '#/pagar' : name === 'profile' ? '#/perfil' : '#/';
     if (location.hash !== h) history.pushState(null, '', h);
     setView({ name, id }); setSheet(null); window.scrollTo(0, 0);
   }, []);
@@ -1494,7 +1618,9 @@ function App() {
     const subtotal = round2(cart.reduce((s, l) => s + l.price * l.qty, 0));
     const data = {
       code: genCode(), channel: 'app', status: 'pending', active: true, type: mode,
-      customer: { name: f.name.trim(), phone: onlyDigits(f.phone) },
+      customer: { name: f.name.trim(), phone: onlyDigits(f.phone),
+        ...(ID_RE.test(profile.id || '') ? { id: profile.id } : {}),
+        ...((f.consent || profile.privacy) ? { privacy: f.consent || profile.privacy } : {}) },
       address: del ? f.address.trim() : '', addressRef: del ? f.addressRef.trim() : '',
       scheduledTime: f.when === 'later' ? f.time : '',
       payment: { method: f.pay, cashAmount: f.pay === 'efectivo' && +f.cash > 0 ? +f.cash : null },
@@ -1516,8 +1642,8 @@ function App() {
     let res;
     try { res = api.createOrder(data); }
     catch (e) { setSending(false); say('No se pudo enviar: ' + e.message); return; }
-    setProfile(pr => ({ name: data.customer.name, phone: f.phone.trim(), address: f.address.trim(), addressRef: f.addressRef.trim(),
-      location: del ? (data.location || null) : (pr.location || null) }));
+    setProfile(pr => ({ ...pr, name: data.customer.name, phone: f.phone.trim(), address: f.address.trim(), addressRef: f.addressRef.trim(),
+      location: del ? (data.location || null) : (pr.location || null), ...(f.consent ? { privacy: f.consent } : {}) }));
     setMyIds(ids => [res.id, ...ids.filter(x => x !== res.id)].slice(0, 30));
     const groupsCopy = groups;
     setCart([]); setGroups(DEFAULT_GROUPS); setCurGroup('g1');
@@ -1570,6 +1696,9 @@ function App() {
             <span className="ell">{mode === 'delivery' && profile.address ? `Entregar en ${profile.address}` : 'Sabor, Tradición y Calidad'}</span>
           </small>
         </div>
+        <button className="icon-btn" aria-label="Mi perfil" onClick={() => go('profile')}>
+          <IcoUser size={20} />
+        </button>
         <button className="icon-btn" aria-label="Mis pedidos" onClick={() => go('orders')}>
           <IcoReceipt size={20} />{activeCount > 0 && <span className="n">{activeCount}</span>}
         </button>
@@ -1590,6 +1719,10 @@ function App() {
         )}
         {view.name === 'track' && (
           <TrackView o={orders[view.id]} cfg={cfg} onBack={() => go('menu')} onRepeat={repeat} />
+        )}
+        {view.name === 'profile' && (
+          <ProfileView profile={profile} setProfile={setProfile} say={say} onBack={() => go('menu')}
+            onForget={() => { setProfile({}); setMyIds([]); setCart([]); setGroups(DEFAULT_GROUPS); setCurGroup('g1'); go('menu'); say('Borramos tus datos de este teléfono.'); }} />
         )}
         {view.name === 'orders' && (
           <OrdersView ids={myIds} orders={orders} onOpen={id => go('track', id)} onBack={() => go('menu')} />
